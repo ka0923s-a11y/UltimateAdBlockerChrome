@@ -1,6 +1,6 @@
 {
   "advanced": {
-    "bytes": 6274328,
+    "bytes": 6996774,
     "cookieBlock": 1087,
     "cookieBlockExceptions": 47,
     "csp": 121,
@@ -113,7 +113,7 @@
     "uassets-unbreak.txt": 1532,
     "ultimateblocker.txt": 84
   },
-  "sha256": "32dddca1f244dd5096475f9b5b8bcbd7d3257e44cce3efd9d371a9902cb6eb0a",
+  "sha256": "8ce960dea5693e2e277a9365147a30fba1e32556cd2f4b2ef85449ea021c4250",
   "skipped": {
     "complex-header-rule": 1,
     "complex-removeparam": 81,

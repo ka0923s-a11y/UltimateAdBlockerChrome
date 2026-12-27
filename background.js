@@ -18,6 +18,16 @@ let scriptletIndex = null;
 let advancedDataPromise = null;
 
 function parsePayloadAssignment(text, symbol) {
+  const packedPrefix = `globalThis.${symbol}=JSON.parse(`;
+  if (text.startsWith(packedPrefix)) {
+    // Payloads are emitted as a double-encoded JSON string because parsing
+    // that form in every frame is roughly twice as fast as compiling the
+    // same data as an object literal.
+    let packed = text.slice(packedPrefix.length).trimEnd();
+    if (packed.endsWith(";")) packed = packed.slice(0, -1);
+    if (packed.endsWith(")")) packed = packed.slice(0, -1);
+    return JSON.parse(JSON.parse(packed));
+  }
   const prefix = `globalThis.${symbol} = `;
   if (!text.startsWith(prefix)) throw new Error("bad payload prefix");
   let body = text.slice(prefix.length).trimEnd();

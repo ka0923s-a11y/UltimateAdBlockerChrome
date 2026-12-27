@@ -26,6 +26,14 @@ def re2_suspicious(regex: str) -> bool:
 
 def assignment_payload(path: Path, symbol: str) -> object:
     text = path.read_text()
+    packed_prefix = f"globalThis.{symbol}=JSON.parse("
+    if text.startswith(packed_prefix):
+        packed = text[len(packed_prefix):].strip()
+        if packed.endswith(";"):
+            packed = packed[:-1]
+        if packed.endswith(")"):
+            packed = packed[:-1]
+        return json.loads(json.loads(packed))
     prefix = f"globalThis.{symbol} = "
     if not text.startswith(prefix) or not text.rstrip().endswith(";"):
         raise ValueError(f"bad assignment wrapper in {path.name}")

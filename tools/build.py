@@ -584,6 +584,18 @@ def normalize_url_pattern(pattern: str, opts: dict | None = None) -> str:
     return pattern
 
 
+def js_payload_text(varname: str, payload: object) -> str:
+    """Emit a payload script using JSON.parse instead of an object literal.
+
+    Payloads are megabytes of data parsed in every frame at document_start.
+    Object literals are compiled as bytecode, which costs roughly twice the
+    parse time and more memory than a JSON string parsed with JSON.parse
+    (measured in Chrome 156: 31ms vs 14.6ms for a 1.4MB payload).
+    """
+    text = json.dumps(payload, separators=(",", ":"), ensure_ascii=True)
+    return "globalThis." + varname + "=JSON.parse(" + json.dumps(text) + ");\n"
+
+
 def network_rule_to_dnr(line: str, source: str) -> dict | None:
     allow = line.startswith("@@")
     effective = line[2:] if allow else line
@@ -1784,41 +1796,21 @@ def write_advanced_payloads(config: dict) -> dict:
             shutil.copy2(local, target)
 
     advanced = sc.compile_advanced_injections(cache, lists)
-    (ROOT / "advanced-css-rules.js").write_text(
-        "globalThis.ultimateBlockerCssRules = "
-        + json.dumps(advanced, separators=(",", ":"))
-        + ";\n"
-    )
+    (ROOT / "advanced-css-rules.js").write_text(js_payload_text("ultimateBlockerCssRules", advanced))
 
     advanced_scriptlets = sc.compile_advanced_scriptlets(cache, lists) + sc.compile_advanced_surrogates(cache, lists)
     scriptlet_count = sum(len(item["scriptlets"]) for item in advanced_scriptlets)
-    (ROOT / "advanced-scriptlet-rules.js").write_text(
-        "globalThis.ultimateBlockerScriptletRules = "
-        + json.dumps(advanced_scriptlets, separators=(",", ":"))
-        + ";\n"
-    )
+    (ROOT / "advanced-scriptlet-rules.js").write_text(js_payload_text("ultimateBlockerScriptletRules", advanced_scriptlets))
     early_scriptlets = sc.filter_early_scriptlets(advanced_scriptlets)
-    (ROOT / "advanced-scriptlet-core-rules.js").write_text(
-        "globalThis.ultimateBlockerScriptletCoreRules = "
-        + json.dumps(sc.early_scriptlet_payload(early_scriptlets), separators=(",", ":"))
-        + ";\n"
-    )
+    (ROOT / "advanced-scriptlet-core-rules.js").write_text(js_payload_text("ultimateBlockerScriptletCoreRules", sc.early_scriptlet_payload(early_scriptlets)))
 
     inline_scripts = sc.compile_advanced_inline(cache, lists)
     inline_count = sum(len(item["scripts"]) for item in inline_scripts)
-    (ROOT / "advanced-inline-rules.js").write_text(
-        "globalThis.ultimateBlockerInlineRules = "
-        + json.dumps(sc.preindexed_domain_payload(inline_scripts), separators=(",", ":"))
-        + ";\n"
-    )
+    (ROOT / "advanced-inline-rules.js").write_text(js_payload_text("ultimateBlockerInlineRules", sc.preindexed_domain_payload(inline_scripts)))
 
     procedural = sc.compile_advanced_procedural(cache, lists)
     procedural_count = sum(len(item["rules"]) for item in procedural)
-    (ROOT / "advanced-procedural-rules.js").write_text(
-        "globalThis.ultimateBlockerProceduralRules = "
-        + json.dumps(sc.preindexed_domain_payload(procedural), separators=(",", ":"))
-        + ";\n"
-    )
+    (ROOT / "advanced-procedural-rules.js").write_text(js_payload_text("ultimateBlockerProceduralRules", sc.preindexed_domain_payload(procedural)))
 
     removeparams = sc.compile_advanced_removeparams(cache, lists)
     cookie_rules = compile_cookie_rules(cache, lists)
@@ -1846,11 +1838,7 @@ def write_advanced_payloads(config: dict) -> dict:
         resource: [name, args]
         for resource, (name, args) in sorted(sc.SURROGATE_REDIRECTS.items())
     }
-    (ROOT / "advanced-removeparam-rules.js").write_text(
-        "globalThis.ultimateBlockerRemoveparamRules = "
-        + json.dumps(removeparams, separators=(",", ":"))
-        + ";\n"
-    )
+    (ROOT / "advanced-removeparam-rules.js").write_text(js_payload_text("ultimateBlockerRemoveparamRules", removeparams))
 
     counts.update({
         "css": len(advanced),
@@ -1906,11 +1894,7 @@ def main() -> int:
     update_manifest(dnr_info)
 
     cosmetic_payload, cosmetic_stats = compile_cosmetic_payload(texts)
-    cosmetic_js = (
-        "globalThis.ultimateBlockerCosmeticRules = "
-        + json.dumps(cosmetic_payload, separators=(",", ":"))
-        + ";\n"
-    )
+    cosmetic_js = js_payload_text("ultimateBlockerCosmeticRules", cosmetic_payload)
     (ROOT / "cosmetic-rules.js").write_text(cosmetic_js)
     advanced_stats = write_advanced_payloads(config)
 

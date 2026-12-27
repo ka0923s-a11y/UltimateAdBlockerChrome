@@ -56,14 +56,18 @@ class Recorder(SimpleHTTPRequestHandler):
 def write_test_pages(directory: Path) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "cosmetic.html").write_text("""<!doctype html><meta charset=utf-8><title>cosmetic</title>
-<div class=adv-text id=adv>ad</div><div id=onetrust-consent-sdk>consent</div>
-<script>window.resourceResults=[];function probe(t,s){const e=document.createElement(t);e.src=s;e.onload=()=>resourceResults.push([s,'load']);e.onerror=()=>resourceResults.push([s,'error']);document.body.appendChild(e)}probe('script','https://doubleclick.net/test.js');probe('img','https://medialhot.shop/test.gif')</script>
+<div class=adv-text id=adv>ad</div><div id=onetrust-consent-sdk>consent</div><script>const overlay=document.createElement('div');overlay.id='fixed-overlay-test';overlay.setAttribute('style','position: fixed; inset: 0px; z-index: 2147483647; pointer-events: auto;');document.documentElement.appendChild(overlay)</script>
+<script>window.resourceResults=[];function probe(t,s){const e=document.createElement(t);e.src=s;e.onload=()=>resourceResults.push([s,'load']);e.onerror=()=>resourceResults.push([s,'error']);document.body.appendChild(e)}probe('script','http://doubleclick.net:'+location.port+'/test.js');probe('img','https://medialhot.shop/test.gif')</script>
 """)
     (directory / "surrogate.html").write_text("""<!doctype html><meta charset=utf-8><title>surrogate</title>
 <script src="https://www.googlesyndication.com/pagead/js/adsbygoogle.js"></script>
 <script src="https://imasdk.googleapis.com/js/sdkloader/ima3.js"></script>
 <script src="https://www.google-analytics.com/analytics.js"></script>
 """)
+    (directory / "allowprobe.html").write_text("""<!doctype html><meta charset=utf-8><title>allowprobe</title>
+<script>window.resourceResults=[];const e=document.createElement('script');e.src='http://doubleclick.net:'+location.port+'/test.js';e.onload=()=>resourceResults.push([e.src,'load']);e.onerror=()=>resourceResults.push([e.src,'error']);document.documentElement.appendChild(e)</script>
+""")
+    (directory / "test.js").write_text("window.allowProbeServed=true;\n")
     (directory / "strip.html").write_text("<!doctype html><title>strip</title>ok")
     (directory / "video.html").write_text("""<!doctype html><meta charset=utf-8><title>video</title>
 <video id=v controls muted src="/noop.mp4"></video><script>
@@ -130,6 +134,7 @@ def main() -> int:
         f"--user-data-dir={profile}",
         f"--remote-debugging-port={debug_port}",
         "--no-first-run",
+        "--host-resolver-rules=MAP doubleclick.net 127.0.0.1,MAP medialhot.shop 127.0.0.1",
         f"--load-extension={ROOT}",
         "about:blank",
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, start_new_session=True)
@@ -164,23 +169,52 @@ def main() -> int:
             results["availableStaticRuleCount"] = worker.eval("chrome.declarativeNetRequest.getAvailableStaticRuleCount()")
             results["registeredContentScripts"] = worker.eval("chrome.scripting.getRegisteredContentScripts().then(x=>x.map(y=>y.id))")
             results["registrationError"] = worker.eval("globalThis.videoShieldRegistrationError || (typeof videoShieldRegistrationError !== 'undefined' ? videoShieldRegistrationError : '')")
-            results["allowlistWrite"] = worker.eval("chromeSetSite('localhost',true).then(r=>r.off===true).catch(e=>String(e))")
+            worker.eval("loadAdvancedData().then(()=>true).catch(()=>false)")
+            cookie_rule_count = 0
+            for _ in range(24):
+                value = worker.eval("cookieBlockRules.entries.length")
+                if isinstance(value, int):
+                    cookie_rule_count = value
+                    if value:
+                        break
+                time.sleep(0.5)
+            results["cookieRuleCount"] = cookie_rule_count
+            cookie_url = f"http://localtest.me:{server_port}/"
+            results["cookieJarCleanup"] = worker.eval("chrome.cookies.set({url:" + json.dumps(cookie_url) + ",name:'__obref',value:'x',path:'/'}).then(()=>new Promise(r=>setTimeout(r,700))).then(()=>chrome.cookies.get({url:" + json.dumps(cookie_url) + ",name:'__obref'})).then(c=>c===null).catch(e=>String(e))")
+            results["allowlistWrite"] = worker.eval("chromeSetSite('localtest.me',true).then(r=>r.off===true).catch(e=>String(e))")
             results["allowlistSessionRules"] = worker.eval("chrome.declarativeNetRequest.getSessionRules().then(x=>x.length)")
-            worker.eval("chromeSetSite('localhost',false).catch(()=>false)")
-            worker.close()
         if results.get("enabledRulesets") != 50:
             failures.append("50 static rulesets are not enabled")
         if not isinstance(results.get("availableStaticRuleCount"), int):
             failures.append("static DNR quota unavailable")
         if len(results.get("registeredContentScripts") or []) < 4:
             failures.append("early MAIN/procedural content scripts missing")
+        if not results.get("cookieRuleCount"):
+            failures.append("cookie rules missing")
+        if results.get("cookieJarCleanup") is not True:
+            failures.append("cookie jar cleanup failed")
 
         page_target = next(t for t in wait_targets(debug_port, 2) if t.get("type") == "page")
         page = Cdp(page_target["webSocketDebuggerUrl"])
-        base = f"http://127.0.0.1:{server_port}"
+        base = f"http://localtest.me:{server_port}"
 
         page.cmd("Page.enable")
         page.cmd("Network.enable")
+        if worker is not None:
+            time.sleep(1)
+            page.cmd("Page.navigate", {"url": f"{base}/allowprobe.html"})
+            time.sleep(4)
+            results["allowlistProbe"] = page.eval("window.resourceResults")
+            results["allowlistShieldActive"] = page.eval("window.ultimateBlockerVideoShield===true")
+            worker.eval("chromeSetSite('localtest.me',false).catch(()=>false)")
+            worker.close()
+            worker = None
+            probe_results = results["allowlistProbe"] if isinstance(results.get("allowlistProbe"), list) else []
+            if not any(item and len(item) > 1 and item[1] == "load" for item in probe_results):
+                failures.append("allowlisted site did not bypass network blocking")
+            if results.get("allowlistShieldActive") is not False:
+                failures.append("allowlisted site still ran early defenses")
+            time.sleep(1)
         page.cmd("Page.navigate", {"url": f"{base}/strip.html?fbclid=abc&utm_source=x&utm_medium=y&keep=1"})
         time.sleep(2)
         strip_hits = [url for url in Recorder.requests if "/strip.html" in url]
@@ -190,12 +224,23 @@ def main() -> int:
 
         page.cmd("Page.navigate", {"url": f"{base}/cosmetic.html"})
         time.sleep(5)
-        results["cosmetic"] = page.eval("({shield:window.ultimateBlockerVideoShield===true,adv:getComputedStyle(document.querySelector('#adv')).display,consent:getComputedStyle(document.querySelector('#onetrust-consent-sdk')).display,resources:window.resourceResults})")
+        results["cosmetic"] = page.eval("({shield:window.ultimateBlockerVideoShield===true,adv:getComputedStyle(document.querySelector('#adv')).display,consent:getComputedStyle(document.querySelector('#onetrust-consent-sdk')).display,overlayGone:!document.querySelector('#fixed-overlay-test'),popMarker:sessionStorage.getItem('_x_popped'),openNative:String(window.open).includes('[native code]'),cookie:(()=>{document.cookie='__obref=1;path=/';document.cookie='uabc_keep=1;path=/';const getter=document.__lookupGetter__('cookie');return {blocked:!document.cookie.includes('__obref=1'),control:document.cookie.includes('uabc_keep=1'),native:String(getter).includes('[native code]')}})(),resources:window.resourceResults})")
         cosmetic = results["cosmetic"] if isinstance(results.get("cosmetic"), dict) else {}
         if cosmetic.get("shield") is not True:
             failures.append("video shield missing")
         if cosmetic.get("adv") != "none" or cosmetic.get("consent") != "none":
             failures.append("cosmetic hiding failed")
+        if cosmetic.get("overlayGone") is not True:
+            failures.append("early procedural removal failed")
+        if cosmetic.get("popMarker") != "{}":
+            failures.append("early scriptlet storage rule failed")
+        if cosmetic.get("openNative") is not True:
+            failures.append("native hook disguise missing")
+        cookie = cosmetic.get("cookie") if isinstance(cosmetic.get("cookie"), dict) else {}
+        if cookie.get("blocked") is not True or cookie.get("control") is not True:
+            failures.append("document cookie blocking failed")
+        if cookie.get("native") is not True:
+            failures.append("cookie hook disguise missing")
 
         page.cmd("Page.navigate", {"url": f"{base}/surrogate.html"})
         time.sleep(5)

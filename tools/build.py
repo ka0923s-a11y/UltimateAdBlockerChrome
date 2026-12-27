@@ -13,6 +13,7 @@ import base64
 import hashlib
 import json
 import re
+import shutil
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -84,21 +85,21 @@ SOURCE_PRIORITY = [
     "uassets-annoyances.txt",
     "uassets-annoyances-cookies.txt",
     "uassets-annoyances-others.txt",
-    "phishing-filter.txt",
+    "easylist.txt",
+    "easyprivacy.txt",
     "adguard-base.txt",
-    "adguard-tracking.txt",
     "adguard-url-tracking.txt",
     "adguard-japanese.txt",
     "adguard-mobile.txt",
+    "phishing-filter.txt",
     "adguard-annoyances.txt",
     "adguard-social.txt",
-    "easylist.txt",
-    "easyprivacy.txt",
     "advblock.txt",
     "fanboy-annoyance.txt",
     "easylist-cookie.txt",
     "oisd-small.txt",
     "hagezi-light.txt",
+    "adguard-tracking.txt",
 ]
 
 RESOURCE_ALIASES = {
@@ -196,9 +197,10 @@ def ascii_domain(domain: str) -> str | None:
     return domain
 
 
-def split_domain_option(value: str) -> tuple[list[str], list[str]] | None:
+def split_domain_option(value: str, allow_partial_positive: bool = True) -> tuple[list[str], list[str]] | None:
     positive: list[str] = []
     negative: list[str] = []
+    dropped_positive = False
     for raw in value.split("|"):
         raw = raw.strip()
         if not raw:
@@ -208,13 +210,19 @@ def split_domain_option(value: str) -> tuple[list[str], list[str]] | None:
         if domain == "*":
             continue
         # DNR initiator domains cannot express regex domains, paths, IP literals,
-        # or entity wildcards. Skipping is safer than silently broadening scope.
-        if "/" in domain or "*" in domain or domain.startswith("["):
-            return None
-        normalized = ascii_domain(domain)
-        if not normalized:
-            return None
+        # or entity wildcards. Positive entries form a union, so keeping the
+        # exact entries is safe undercoverage; dropping a negative entry would
+        # overblock and is not acceptable.
+        unsupported = "/" in domain or "*" in domain or domain.startswith("[")
+        normalized = None if unsupported else ascii_domain(domain)
+        if unsupported or not normalized:
+            if excluded or not allow_partial_positive:
+                return None
+            dropped_positive = True
+            continue
         (negative if excluded else positive).append(normalized)
+    if dropped_positive and not positive:
+        return None
     return sorted(set(positive)), sorted(set(negative))
 
 
@@ -283,7 +291,7 @@ def parse_dnr_options(text: str) -> dict:
             out["request_domains"].extend(positive)
             out["excluded_request_domains"].extend(negative)
         elif name.startswith("denyallow="):
-            parsed = split_domain_option(raw.split("=", 1)[1])
+            parsed = split_domain_option(raw.split("=", 1)[1], allow_partial_positive=False)
             if parsed is None or parsed[1]:
                 raise sc.Skip("unsupported-denyallow-option")
             out["excluded_request_domains"].extend(parsed[0])
@@ -358,8 +366,16 @@ def valid_url_filter_pattern(pattern: str) -> bool:
     return not pattern.startswith(("||*", "||.", "||/"))
 
 
-def normalize_url_pattern(pattern: str) -> str:
+def normalize_url_pattern(pattern: str, opts: dict | None = None) -> str:
     if not pattern or pattern in ("*", "||", "|"):
+        if pattern == "*" and opts and (
+            opts.get("domains") or opts.get("request_domains") or opts.get("removeparam") or opts.get("removeparam_bare")
+        ):
+            # A star rule is unsafe only when it is truly global. Domain/to
+            # scoping makes these high-value rules exact in DNR (for example
+            # '*$script,3p,domain=example.com'), and query stripping is a
+            # non-breaking transform rather than a global block.
+            return "*"
         raise sc.Skip("too-generic")
     if not valid_url_filter_pattern(pattern):
         raise sc.Skip("invalid-url-filter")
@@ -407,7 +423,7 @@ def network_rule_to_dnr(line: str, source: str) -> dict | None:
             # match-all pattern.
             condition["urlFilter"] = "*"
         else:
-            condition["urlFilter"] = normalize_url_pattern(pattern_text)
+            condition["urlFilter"] = normalize_url_pattern(pattern_text, opts)
 
     if opts["case"]:
         condition["isUrlFilterCaseSensitive"] = True
@@ -516,6 +532,9 @@ def iter_network_rules(texts: list[tuple[str, str]]) -> tuple[list[dict], Counte
                 # allow rules would incorrectly exempt those targets from every
                 # unrelated block rule, so do not use it here.
                 for candidate in [line]:
+                    if "$cookie" in candidate.lower():
+                        skipped["cookie-runtime-only"] += 1
+                        continue
                     effective = candidate[2:] if candidate.startswith("@@") else candidate
                     pattern, _ = sc.split_raw_options(effective)
                     if sc.PLAIN_HOST.match(effective):
@@ -793,7 +812,7 @@ def merge_removeparam_rules(rules: list[dict]) -> list[dict]:
     return out
 
 
-def trim_to_budget(rules: list[dict], budget: int = 300_000, regex_budget: int = 1000) -> tuple[list[dict], Counter]:
+def trim_to_budget(rules: list[dict], budget: int = 330_000, regex_budget: int = 1000) -> tuple[list[dict], Counter]:
     stats: Counter = Counter()
     # Exceptions and redirects are small compared with host blocks but determine
     # whether sites keep working. Reserve them before spending the budget on bulk blocks.
@@ -834,7 +853,7 @@ def write_dnr_rulesets(rules: list[dict]) -> dict:
     dnr_dir = ROOT / "dnr"
     for old in dnr_dir.glob("ruleset_*.json"):
         old.unlink()
-    per_file = 6000
+    per_file = 6600
     chunks = [rules[index:index + per_file] for index in range(0, len(rules), per_file)]
     if len(chunks) > 50:
         raise RuntimeError(f"{len(chunks)} rulesets exceed Chrome's enabled static ruleset cap")
@@ -943,6 +962,228 @@ def compile_cosmetic_payload(texts: list[tuple[str, str]]) -> tuple[dict, Counte
     return payload, stats
 
 
+
+def compile_cookie_rules(cache: Path, lists: list[str]) -> dict:
+    """Compile the safely enforceable subset of AdGuard `$cookie` rules.
+
+    DNR cannot rewrite one cookie inside a Cookie header. Chrome's cookies API
+    can remove matching cookies after they are written, while the MAIN-world
+    document.cookie hook provides the immediate anti-adblock/anti-tracking
+    protection. Regex and exact cookie names are supported; maxAge rewrites are
+    intentionally skipped because they are modification rules rather than
+    blocking rules.
+    """
+    entries: list[dict] = []
+    exceptions: list[dict] = []
+    stats: Counter = Counter()
+    seen: set[str] = set()
+
+    for source in lists:
+        path = cache / source
+        if not path.exists():
+            continue
+        for raw in path.read_text(errors="ignore").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("!") or "$cookie" not in line.lower():
+                continue
+            allow = line.startswith("@@")
+            effective = line[2:] if allow else line
+            pattern, options_text = sc.split_raw_options(effective)
+            if not options_text:
+                stats["no-options"] += 1
+                continue
+            names: list[dict] = []
+            domains: set[str] = set()
+            not_domains: set[str] = set()
+            target_hosts: set[str] = set()
+            unsupported = False
+            for option in sc.split_modifier_options(options_text):
+                lower = option.strip().lower()
+                name = lower[1:] if lower.startswith("~") else lower
+                if name == "cookie":
+                    names.append({"bare": True})
+                elif name.startswith("cookie="):
+                    value = option.split("=", 1)[1].strip()
+                    if ";" in value:
+                        unsupported = True
+                        stats["maxage-rewrite"] += 1
+                    elif value.startswith("/") and value.endswith("/") and len(value) > 2:
+                        regex = value[1:-1]
+                        try:
+                            re.compile(regex)
+                        except re.error:
+                            unsupported = True
+                            stats["bad-regex"] += 1
+                        else:
+                            names.append({"regex": regex})
+                    elif re.fullmatch(r"[A-Za-z0-9_.$+-]{1,120}", value):
+                        names.append({"name": value})
+                    else:
+                        unsupported = True
+                        stats["complex-name"] += 1
+                elif name.startswith(("domain=", "from=")):
+                    parsed = split_domain_option(option.split("=", 1)[1])
+                    if parsed is None:
+                        unsupported = True
+                        stats["unsupported-domain"] += 1
+                    else:
+                        domains.update(parsed[0])
+                        not_domains.update(parsed[1])
+                elif name.startswith("to="):
+                    parsed = split_domain_option(option.split("=", 1)[1])
+                    if parsed is None or parsed[1]:
+                        unsupported = True
+                        stats["unsupported-to"] += 1
+                    else:
+                        target_hosts.update(parsed[0])
+                elif name in {"match-case", "important", "third-party", "3p", "first-party", "1p"}:
+                    # These do not change which cookie name is blocked for the
+                    # document/cookie-jar enforcement subset.
+                    continue
+                elif name in DNR_TYPE_MAP or name in {"document", "doc", "all"}:
+                    # Cookie filtering is storage/network metadata rather than
+                    # a resource-type block. Type qualifiers do not make the
+                    # rule unsafe, but they add no information for this subset.
+                    continue
+                else:
+                    unsupported = True
+                    stats["unsupported-option"] += 1
+            if unsupported or not names:
+                stats["skipped"] += 1
+                continue
+            simple_target = extract_simple_host_pattern(pattern.strip()) if pattern.strip() else None
+            if simple_target:
+                target_hosts.add(simple_target)
+            elif pattern.strip() and pattern.strip() != "*":
+                unsupported = True
+            if unsupported:
+                stats["complex-target"] += 1
+                continue
+            for spec in names:
+                entry = {
+                    "targetHosts": sorted(target_hosts),
+                    "domains": sorted(domains),
+                    "notDomains": sorted(not_domains),
+                    **spec,
+                }
+                key = json.dumps(entry, sort_keys=True, separators=(",", ":"))
+                if key in seen:
+                    stats["duplicate"] += 1
+                    continue
+                seen.add(key)
+                (exceptions if allow else entries).append(entry)
+                stats["exceptions" if allow else "entries"] += 1
+    return {"entries": entries, "exceptions": exceptions, "stats": dict(stats)}
+
+
+def write_advanced_payloads(config: dict) -> dict:
+    """Regenerate the MAIN-world advanced payloads from the Chrome filter set.
+
+    These files were originally bootstrapped from the iOS port. Keeping them
+    generated here is important because Chromium and iOS filter variants differ
+    and because removeparam/urlskip/csp/replace/header/permissions rules change
+    independently of the static DNR budget.
+    """
+    cache = ROOT / "filters/cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    lists = list(config["lists"])
+    for name in lists:
+        # Hand-maintained local lists have no upstream URL and therefore are
+        # not present in the download cache. The shared advanced compilers
+        # read exclusively from the cache, so materialize those local inputs
+        # without overwriting fresher downloaded copies.
+        target = cache / name
+        local = ROOT / "filters" / name
+        if not target.exists() and local.exists():
+            shutil.copy2(local, target)
+
+    advanced = sc.compile_advanced_injections(cache, lists)
+    (ROOT / "advanced-css-rules.js").write_text(
+        "globalThis.ultimateBlockerCssRules = "
+        + json.dumps(advanced, separators=(",", ":"))
+        + ";\n"
+    )
+
+    advanced_scriptlets = sc.compile_advanced_scriptlets(cache, lists) + sc.compile_advanced_surrogates(cache, lists)
+    scriptlet_count = sum(len(item["scriptlets"]) for item in advanced_scriptlets)
+    (ROOT / "advanced-scriptlet-rules.js").write_text(
+        "globalThis.ultimateBlockerScriptletRules = "
+        + json.dumps(advanced_scriptlets, separators=(",", ":"))
+        + ";\n"
+    )
+    early_scriptlets = sc.filter_early_scriptlets(advanced_scriptlets)
+    (ROOT / "advanced-scriptlet-core-rules.js").write_text(
+        "globalThis.ultimateBlockerScriptletCoreRules = "
+        + json.dumps(sc.early_scriptlet_payload(early_scriptlets), separators=(",", ":"))
+        + ";\n"
+    )
+
+    inline_scripts = sc.compile_advanced_inline(cache, lists)
+    inline_count = sum(len(item["scripts"]) for item in inline_scripts)
+    (ROOT / "advanced-inline-rules.js").write_text(
+        "globalThis.ultimateBlockerInlineRules = "
+        + json.dumps(sc.preindexed_domain_payload(inline_scripts), separators=(",", ":"))
+        + ";\n"
+    )
+
+    procedural = sc.compile_advanced_procedural(cache, lists)
+    procedural_count = sum(len(item["rules"]) for item in procedural)
+    (ROOT / "advanced-procedural-rules.js").write_text(
+        "globalThis.ultimateBlockerProceduralRules = "
+        + json.dumps(sc.preindexed_domain_payload(procedural), separators=(",", ":"))
+        + ";\n"
+    )
+
+    removeparams = sc.compile_advanced_removeparams(cache, lists)
+    cookie_rules = compile_cookie_rules(cache, lists)
+    removeparams["cookieBlock"] = {
+        "entries": cookie_rules["entries"],
+        "exceptions": cookie_rules["exceptions"],
+    }
+    compilers = {
+        "urlskip": sc.compile_advanced_urlskips,
+        "uritransform": sc.compile_advanced_uritransforms,
+        "replace": sc.compile_advanced_replaces,
+        "methodBlock": sc.compile_advanced_method_blocks,
+        "csp": sc.compile_advanced_csp_rules,
+        "headerBlock": sc.compile_advanced_header_blocks,
+        "permissions": sc.compile_advanced_permissions,
+        "navigationBlock": sc.compile_advanced_navigation_blocks,
+        "networkBlock": sc.compile_advanced_network_blocks,
+    }
+    counts = {}
+    for key, compiler in compilers.items():
+        payload = compiler(cache, lists)
+        removeparams[key] = payload
+        counts[key] = len(payload.get("entries", []))
+    removeparams["surrogateRedirects"] = {
+        resource: [name, args]
+        for resource, (name, args) in sorted(sc.SURROGATE_REDIRECTS.items())
+    }
+    (ROOT / "advanced-removeparam-rules.js").write_text(
+        "globalThis.ultimateBlockerRemoveparamRules = "
+        + json.dumps(removeparams, separators=(",", ":"))
+        + ";\n"
+    )
+
+    counts.update({
+        "css": len(advanced),
+        "scriptlets": scriptlet_count,
+        "earlyScriptlets": sum(len(item.get("scriptlets", [])) for item in early_scriptlets),
+        "inline": inline_count,
+        "procedural": procedural_count,
+        "removeparam": len(removeparams["global"]) + sum(len(site["params"]) for site in removeparams["sites"]) + len(removeparams.get("regex", [])) + len(removeparams.get("exceptionEntries", [])),
+        "cookieBlock": len(cookie_rules["entries"]),
+        "cookieBlockExceptions": len(cookie_rules["exceptions"]),
+        "networkBlock": counts["networkBlock"] + len(removeparams["networkBlock"].get("popupHosts", [])),
+    })
+    counts["bytes"] = sum((ROOT / name).stat().st_size for name in [
+        "advanced-css-rules.js", "advanced-scriptlet-rules.js", "advanced-scriptlet-core-rules.js",
+        "advanced-inline-rules.js", "advanced-procedural-rules.js", "advanced-removeparam-rules.js",
+    ])
+    return counts
+
+
 def update_manifest(dnr_info: dict) -> None:
     manifest_path = ROOT / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
@@ -970,6 +1211,7 @@ def main() -> int:
         + ";\n"
     )
     (ROOT / "cosmetic-rules.js").write_text(cosmetic_js)
+    advanced_stats = write_advanced_payloads(config)
 
     # Keep a tiny static stylesheet hook present even though exception-aware
     # hiding is intentionally dynamic. Static unconditional hiding would break
@@ -978,6 +1220,7 @@ def main() -> int:
 
     report = {
         "networkCandidates": len(network_rules),
+        "networkCandidatesBySource": dict(Counter(rule.get("_source", "unknown") for rule in network_rules).most_common()),
         "networkSelected": len(selected),
         "removeparamExceptions": len(removeparam_exceptions),
         "selectedBySource": dict(Counter(rule.get("_source", "unknown") for rule in selected).most_common()),
@@ -986,6 +1229,7 @@ def main() -> int:
         "regexRules": trim_stats.get("regex-rules", 0),
         "cosmeticSelectors": cosmetic_stats.get("selectors", 0),
         "cosmeticEntries": cosmetic_stats.get("entries", 0),
+        "advanced": advanced_stats,
         "skipped": dict(skipped.most_common()),
         "trim": dict(trim_stats),
         "sha256": hashlib.sha256((json.dumps(selected, sort_keys=True) + cosmetic_js).encode()).hexdigest(),

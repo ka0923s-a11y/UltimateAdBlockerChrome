@@ -23,6 +23,27 @@ def re2_suspicious(regex: str) -> bool:
     return False
 
 
+
+def assignment_payload(path: Path, symbol: str) -> object:
+    text = path.read_text()
+    prefix = f"globalThis.{symbol} = "
+    if not text.startswith(prefix) or not text.rstrip().endswith(";"):
+        raise ValueError(f"bad assignment wrapper in {path.name}")
+    body = text[len(prefix):].rstrip()
+    if body.endswith(";"):
+        body = body[:-1]
+    return json.loads(body)
+
+
+def privacy_terms() -> list[str]:
+    try:
+        raw = (ROOT / "filters/.privacy-exclusions").read_text().splitlines()
+    except OSError:
+        return []
+    terms = [line.strip().lower() for line in raw if line.strip() and not line.lstrip().startswith("#")]
+    return sorted(set(terms + [term.split(".", 1)[0] for term in terms if len(term.split(".", 1)[0]) >= 3]))
+
+
 def main() -> int:
     errors: list[str] = []
     if (ROOT / ".github" / "workflows").exists():
@@ -34,6 +55,8 @@ def main() -> int:
         return 1
     if manifest.get("manifest_version") != 3:
         fail(errors, "manifest_version must be 3")
+    if "cookies" not in manifest.get("permissions", []):
+        fail(errors, "cookies permission missing for cookie-rule enforcement")
     for file in [manifest.get("background", {}).get("service_worker")]:
         if file and not (ROOT / file).is_file():
             fail(errors, f"missing background file {file}")
@@ -119,6 +142,103 @@ def main() -> int:
                     transform_count += 1
     if regex_count > 1000:
         fail(errors, f"{regex_count} regex rules exceed Chrome's regex cap")
+
+    payload_specs = {
+        "advanced-css-rules.js": "ultimateBlockerCssRules",
+        "advanced-scriptlet-rules.js": "ultimateBlockerScriptletRules",
+        "advanced-scriptlet-core-rules.js": "ultimateBlockerScriptletCoreRules",
+        "advanced-inline-rules.js": "ultimateBlockerInlineRules",
+        "advanced-procedural-rules.js": "ultimateBlockerProceduralRules",
+        "advanced-removeparam-rules.js": "ultimateBlockerRemoveparamRules",
+    }
+    payloads = {}
+    for filename, symbol in payload_specs.items():
+        path = ROOT / filename
+        if not path.is_file():
+            fail(errors, f"missing advanced payload {filename}")
+            continue
+        try:
+            payloads[filename] = assignment_payload(path, symbol)
+        except Exception as error:
+            fail(errors, f"invalid advanced payload {filename}: {error}")
+    removeparam_payload = payloads.get("advanced-removeparam-rules.js")
+    if isinstance(removeparam_payload, dict):
+        for key in ["global", "sites", "regex", "urlskip", "uritransform", "replace", "methodBlock", "csp", "headerBlock", "permissions", "navigationBlock", "networkBlock", "surrogateRedirects", "cookieBlock"]:
+            if key not in removeparam_payload:
+                fail(errors, f"advanced removeparam payload missing {key}")
+        cookie_block = removeparam_payload.get("cookieBlock")
+        if not isinstance(cookie_block, dict) or not isinstance(cookie_block.get("entries"), list) or not isinstance(cookie_block.get("exceptions"), list):
+            fail(errors, "cookieBlock payload malformed")
+        elif not cookie_block["entries"]:
+            fail(errors, "cookieBlock payload empty")
+        else:
+            for entry in cookie_block["entries"] + cookie_block["exceptions"]:
+                kinds = sum(1 for key in ("name", "regex", "bare") if entry.get(key) is not None and entry.get(key) is not False)
+                if kinds != 1 or not isinstance(entry.get("targetHosts"), list) or not isinstance(entry.get("domains"), list):
+                    fail(errors, "cookieBlock entry malformed")
+                    break
+    scriptlet_entries = payloads.get("advanced-scriptlet-rules.js")
+    if isinstance(scriptlet_entries, list):
+        library_path = ROOT / "advanced-scriptlets.js"
+        if not library_path.is_file():
+            fail(errors, "missing advanced-scriptlets.js")
+        else:
+            library = library_path.read_text()
+            supported = set()
+            map_start = re.search(r"var\s+scriptletsMap\s*=\s*\{", library)
+            end = library.find("};", map_start.end() if map_start else -1)
+            if not map_start or end <= map_start.end():
+                fail(errors, "advanced-scriptlets.js: missing scriptletsMap")
+            else:
+                segment = library[map_start.end():end]
+                for match in re.finditer(r"(?:^|,)\s*(?:\"([^\"]+)\"|([A-Za-z0-9_$-]+))\s*:", segment):
+                    supported.add(match.group(1) or match.group(2))
+            used = {item.get("name") for entry in scriptlet_entries for item in entry.get("scriptlets", []) if isinstance(item, dict)}
+            missing = sorted(name for name in used if name and name not in supported)
+            if missing:
+                fail(errors, "advanced-scriptlets.js missing implementations for " + ",".join(missing[:8]))
+    core_payload = payloads.get("advanced-scriptlet-core-rules.js")
+    if isinstance(core_payload, dict):
+        names = core_payload.get("n")
+        packed_scriptlets = core_payload.get("s")
+        entries = core_payload.get("e")
+        exact = core_payload.get("x")
+        exact_indexes = core_payload.get("xi")
+        entity = core_payload.get("y")
+        entity_indexes = core_payload.get("yi")
+        if not all(isinstance(value, list) for value in (names, packed_scriptlets, entries, exact, exact_indexes, entity, entity_indexes, core_payload.get("w"))):
+            fail(errors, "advanced-scriptlet-core-rules.js missing index arrays")
+        else:
+            if len(exact) != len(exact_indexes) or len(entity) != len(entity_indexes):
+                fail(errors, "advanced-scriptlet-core-rules.js index length mismatch")
+            bad_reference = False
+            for packed in packed_scriptlets:
+                if not isinstance(packed, list) or len(packed) < 2 or not isinstance(packed[0], int) or packed[0] < 0 or packed[0] >= len(names) or not isinstance(packed[1], list):
+                    bad_reference = True
+                    break
+            for entry in entries:
+                if not isinstance(entry, dict) or any(not isinstance(index, int) or index < 0 or index >= len(packed_scriptlets) for index in entry.get("s", [])):
+                    bad_reference = True
+                    break
+            if bad_reference:
+                fail(errors, "advanced-scriptlet-core-rules.js bad scriptlet reference")
+
+    terms = privacy_terms()
+    if terms:
+        skipped_dirs = {".git", "cache", "_metadata", "__pycache__"}
+        for path in ROOT.rglob("*"):
+            if not path.is_file() or any(part in skipped_dirs for part in path.parts):
+                continue
+            if path.name in {".privacy-exclusions"} or path.suffix in {".zip", ".crx", ".pyc"}:
+                continue
+            try:
+                data = path.read_bytes().lower()
+            except OSError:
+                continue
+            for term in terms:
+                if term.encode() in data:
+                    fail(errors, f"privacy exclusion term present in {path.relative_to(ROOT)}")
+                    break
 
     report_path = ROOT / "build-report.json"
     if report_path.is_file():

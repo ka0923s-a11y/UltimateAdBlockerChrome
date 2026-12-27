@@ -1,26 +1,65 @@
 globalThis.browser = globalThis.browser || globalThis.chrome;
 
-importScripts(
-  "advanced-css-rules.js",
-  "advanced-scriptlet-rules.js",
-  "advanced-inline-rules.js",
-  "advanced-procedural-rules.js",
-  "cosmetic-rules.js",
-);
-
-// Chrome disallows importScripts() of new worker scripts asynchronously after
-// service-worker installation. These payloads therefore stay in the initial
-// synchronous evaluation; the DNR regex compiler guards handle the startup-time
-// cost that previously made this look like a worker problem.
-const cosmeticRules = globalThis.ultimateBlockerCosmeticRules || [];
-const repairCssRules = globalThis.ultimateBlockerCssRules || [];
-const scriptletRules = globalThis.ultimateBlockerScriptletRules || [];
-const inlineRules = globalThis.ultimateBlockerInlineRules || [];
-const proceduralRules = globalThis.ultimateBlockerProceduralRules || [];
+// Do not synchronously import the multi-megabyte rule payloads into every
+// service-worker startup. Chrome terminates MV3 workers aggressively, and the
+// worker must first be able to register document_start defenses quickly. The
+// payload files keep their JavaScript-assignment format because several are
+// also legitimate content scripts; the worker asynchronously extracts their
+// JSON value with JSON.parse instead of eval/importScripts.
+let cosmeticRules = [];
+let repairCssRules = [];
+let scriptletRules = [];
+let inlineRules = [];
+let proceduralRules = [];
+let cookieBlockRules = { entries: [], exceptions: [] };
+let cookieRuleIndex = { exact: new Map(), regex: [], bare: [] };
+let cookieExceptionIndex = { exact: new Map(), regex: [], bare: [] };
 let scriptletIndex = null;
+let advancedDataPromise = null;
+
+function parsePayloadAssignment(text, symbol) {
+  const prefix = `globalThis.${symbol} = `;
+  if (!text.startsWith(prefix)) throw new Error("bad payload prefix");
+  let body = text.slice(prefix.length).trimEnd();
+  if (body.endsWith(";")) body = body.slice(0, -1);
+  return JSON.parse(body);
+}
+
+function fetchPayload(file, symbol) {
+  return fetch(chrome.runtime.getURL(file))
+    .then((response) => {
+      if (!response.ok) throw new Error(`payload ${file}: ${response.status}`);
+      return response.text();
+    })
+    .then((text) => parsePayloadAssignment(text, symbol));
+}
 
 function loadAdvancedData() {
-  return Promise.resolve();
+  if (!advancedDataPromise) {
+    advancedDataPromise = Promise.all([
+      fetchPayload("cosmetic-rules.js", "ultimateBlockerCosmeticRules"),
+      fetchPayload("advanced-css-rules.js", "ultimateBlockerCssRules"),
+      fetchPayload("advanced-scriptlet-rules.js", "ultimateBlockerScriptletRules"),
+      fetchPayload("advanced-inline-rules.js", "ultimateBlockerInlineRules"),
+      fetchPayload("advanced-procedural-rules.js", "ultimateBlockerProceduralRules"),
+      fetchPayload("advanced-removeparam-rules.js", "ultimateBlockerRemoveparamRules"),
+    ]).then(([cosmetic, repair, scriptlets, inline, procedural, removeparams]) => {
+      cosmeticRules = cosmetic || [];
+      repairCssRules = repair || [];
+      scriptletRules = scriptlets || [];
+      inlineRules = inline || [];
+      proceduralRules = procedural || [];
+      cookieBlockRules = removeparams?.cookieBlock || { entries: [], exceptions: [] };
+      cookieRuleIndex = buildCookieRuleIndex(cookieBlockRules.entries);
+      cookieExceptionIndex = buildCookieRuleIndex(cookieBlockRules.exceptions);
+      scriptletIndex = buildDomainIndex(scriptletRules);
+      return true;
+    }).catch((error) => {
+      advancedDataPromise = null;
+      throw error;
+    });
+  }
+  return advancedDataPromise;
 }
 
 // Background worker for the Advanced extension. Advanced rule data is loaded once
@@ -141,8 +180,6 @@ function preindexedMatches(payload, host, ancestorHost = "") {
   }
   return [...found].sort((a, b) => a - b).map((index) => entries[index]).filter(Boolean);
 }
-
-scriptletIndex = buildDomainIndex(scriptletRules);
 
 const packedExclusionCache = new Map();
 
@@ -290,6 +327,7 @@ function matchingInlineScripts(host, ancestorHost = "") {
 }
 
 const nativeSettingsCache = new Map();
+let knownAllowlistHosts = [];
 
 async function readAllowlistSites() {
   try {
@@ -308,6 +346,7 @@ async function syncAllowlistSessionRules(sites = null) {
     const host = normalizeHost(site);
     if (host && /^[a-z0-9.-]+$/.test(host) && !hosts.includes(host)) hosts.push(host);
   }
+  knownAllowlistHosts = hosts.slice();
   try {
     const existing = await chrome.declarativeNetRequest.getSessionRules();
     const addRules = hosts.slice(0, 4500).map((host, index) => ({
@@ -546,6 +585,111 @@ function applyVideoShield(sender) {
 }
 
 
+function buildCookieRuleIndex(entries) {
+  const index = { exact: new Map(), regex: [], bare: [] };
+  for (const entry of entries || []) {
+    if (entry.name) {
+      const list = index.exact.get(entry.name) || [];
+      list.push(entry);
+      index.exact.set(entry.name, list);
+    } else if (entry.regex) {
+      index.regex.push(entry);
+    } else if (entry.bare) {
+      index.bare.push(entry);
+    }
+  }
+  return index;
+}
+
+function indexedCookieRules(index, name) {
+  return [
+    ...(index.exact.get(name) || []),
+    ...index.regex,
+    ...index.bare,
+  ];
+}
+
+const workerCookieRegexCache = new Map();
+
+function workerCookieRegex(pattern) {
+  if (!workerCookieRegexCache.has(pattern)) {
+    try {
+      workerCookieRegexCache.set(pattern, new RegExp(pattern));
+    } catch (_) {
+      workerCookieRegexCache.set(pattern, null);
+    }
+  }
+  return workerCookieRegexCache.get(pattern);
+}
+
+function workerCookieNameMatches(entry, name) {
+  if (entry.bare) return true;
+  if (entry.name) return entry.name === name;
+  if (!entry.regex) return false;
+  const regex = workerCookieRegex(entry.regex);
+  if (!regex) return false;
+  regex.lastIndex = 0;
+  return regex.test(name);
+}
+
+function normalizedCookieHost(domain) {
+  return String(domain || "").toLowerCase().replace(/^\./, "").replace(/\.$/, "");
+}
+
+function workerCookieScopeMatches(entry, cookie) {
+  const host = normalizedCookieHost(cookie.domain);
+  if (!host) return false;
+  if ((entry.targetHosts || []).length && !(entry.targetHosts || []).some((domain) => hostMatches(host, domain))) return false;
+  if ((entry.domains || []).length && !(entry.domains || []).some((domain) => hostMatches(host, domain))) return false;
+  if ((entry.notDomains || []).some((domain) => hostMatches(host, domain))) return false;
+  return true;
+}
+
+function workerCookieBlocked(cookie) {
+  const host = normalizedCookieHost(cookie.domain);
+  if (host && knownAllowlistHosts.some((domain) => hostMatches(host, domain))) return false;
+  const matches = (entry) => workerCookieNameMatches(entry, cookie.name) && workerCookieScopeMatches(entry, cookie);
+  if (indexedCookieRules(cookieExceptionIndex, cookie.name).some(matches)) return false;
+  return indexedCookieRules(cookieRuleIndex, cookie.name).some(matches);
+}
+
+function removeBlockedCookie(cookie) {
+  try {
+    const host = normalizedCookieHost(cookie.domain);
+    const path = cookie.path || "/";
+    const url = `${cookie.secure ? "https" : "http"}://${host}${path}`;
+    const details = { name: cookie.name, url };
+    if (cookie.storeId) details.storeId = cookie.storeId;
+    chrome.cookies.remove(details).catch(() => {});
+  } catch (_) {}
+}
+
+if (chrome.cookies?.onChanged) {
+  chrome.cookies.onChanged.addListener((changeInfo) => {
+    if (!changeInfo || changeInfo.removed || !changeInfo.cookie) return;
+    if (workerCookieBlocked(changeInfo.cookie)) removeBlockedCookie(changeInfo.cookie);
+  });
+}
+
+async function sweepBlockedCookies() {
+  if (!chrome.cookies?.getAll || !(cookieBlockRules.entries || []).length) return;
+  try {
+    const key = "ultimateblockerCookieSweepDone:" + (cookieBlockRules.entries || []).length;
+    if (chrome.storage.session) {
+      const state = await chrome.storage.session.get(key);
+      if (state[key]) return;
+    }
+    const cookies = await chrome.cookies.getAll({});
+    for (const cookie of cookies || []) {
+      if (workerCookieBlocked(cookie)) removeBlockedCookie(cookie);
+    }
+    if (chrome.storage.session) await chrome.storage.session.set({ [key]: true }).catch(() => {});
+  } catch (_) {}
+}
+
+loadAdvancedData().then(sweepBlockedCookies).catch(() => {});
+
+
 // Register the small video shield as a real MAIN-world document_start content
 // script where Safari supports it. This closes most of the injection-timing gap
 // that anti-adblock and video players exploit; the per-page executeScript path
@@ -676,6 +820,7 @@ function syncVideoShieldContentScript(knownSites) {
 
 syncVideoShieldContentScript();
 syncAllowlistSessionRules();
+loadAdvancedData().catch(() => {});
 chrome.runtime.onInstalled.addListener(() => { syncVideoShieldContentScript(); syncAllowlistSessionRules(); });
 chrome.runtime.onStartup.addListener(() => { syncVideoShieldContentScript(); syncAllowlistSessionRules(); });
 

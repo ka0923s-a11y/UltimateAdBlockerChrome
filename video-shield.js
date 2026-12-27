@@ -98,6 +98,95 @@
     return pageHost();
   }
 
+  // `$cookie` rules are enforced immediately for JavaScript-visible cookies.
+  // The background worker additionally removes matching cookies from the jar;
+  // hiding/filtering here is what defeats anti-adblock checks that run before
+  // that asynchronous cleanup can complete.
+  const cookieBlockPayload = removeparamRules.cookieBlock || {};
+  const cookieRegexCache = new Map();
+
+  function compiledCookieRegex(pattern) {
+    if (!cookieRegexCache.has(pattern)) {
+      try {
+        cookieRegexCache.set(pattern, new RegExp(pattern));
+      } catch (_) {
+        cookieRegexCache.set(pattern, null);
+      }
+    }
+    return cookieRegexCache.get(pattern);
+  }
+
+  function cookieNameRuleMatches(entry, name) {
+    if (entry.bare) return true;
+    if (entry.name) return entry.name === name;
+    if (entry.regex) {
+      const regex = compiledCookieRegex(entry.regex);
+      if (!regex) return false;
+      regex.lastIndex = 0;
+      return regex.test(name);
+    }
+    return false;
+  }
+
+  function cookieScopeMatches(entry, host, contextHost) {
+    if ((entry.targetHosts || []).length && !(entry.targetHosts || []).some((domain) => simpleHostMatches(host, domain))) return false;
+    if ((entry.domains || []).length && !(entry.domains || []).some((domain) => simpleHostMatches(contextHost, domain))) return false;
+    if ((entry.notDomains || []).some((domain) => simpleHostMatches(contextHost, domain))) return false;
+    return true;
+  }
+
+  function blockedCookieName(name) {
+    if (!name) return false;
+    const host = pageHost();
+    const contextHost = contextInitiatorHost();
+    const matches = (entry) => cookieNameRuleMatches(entry, name) && cookieScopeMatches(entry, host, contextHost);
+    if ((cookieBlockPayload.exceptions || []).some(matches)) return false;
+    return (cookieBlockPayload.entries || []).some(matches);
+  }
+
+  function cookieAssignmentIsDeletion(text) {
+    return /(?:^|;\s*)(?:max-age=0|expires=thu, 01[- ]jan[- ]1970)/i.test(String(text || ""));
+  }
+
+  function filteredDocumentCookie(value) {
+    return String(value || "").split(/; */).filter((part) => {
+      const name = part.split("=", 1)[0].trim();
+      return name && !blockedCookieName(name);
+    }).join("; ");
+  }
+
+  function installCookieBlock() {
+    if (!(cookieBlockPayload.entries || []).length) return;
+    let object = document;
+    let descriptor = null;
+    while (object && !descriptor) {
+      descriptor = Object.getOwnPropertyDescriptor(object, "cookie");
+      if (!descriptor) object = Object.getPrototypeOf(object);
+    }
+    if (!object || !descriptor || descriptor.configurable === false) return;
+    const nativeGet = descriptor.get;
+    const nativeSet = descriptor.set;
+    try {
+      Object.defineProperty(object, "cookie", {
+        configurable: true,
+        enumerable: descriptor.enumerable,
+        get() {
+          if (!nativeGet) return "";
+          return filteredDocumentCookie(nativeGet.call(this));
+        },
+        set(value) {
+          const text = String(value || "");
+          const name = text.split("=", 1)[0].trim();
+          if (blockedCookieName(name) && !cookieAssignmentIsDeletion(text)) return;
+          if (nativeSet) nativeSet.call(this, text);
+        },
+      });
+      disguiseReplacedAccessors(object, "cookie", descriptor);
+    } catch (_) {}
+  }
+
+  installCookieBlock();
+
   function removeparamLegacyException(host) {
     return (removeparamRules.exceptions || []).some((domain) => simpleHostMatches(host, domain));
   }

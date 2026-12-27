@@ -8,14 +8,15 @@ GitHub Actionsは使いません。ビルド・検証・ZIP作成はローカル
 
 ## 特徴
 
-- 36のフィルタリストから約30万件の静的DNRルールを生成
+- 36のフィルタリストから約33万件の静的DNRルールを生成
 - 広告/トラッカー/マルウェア/ポップアップ基盤のネットワーク遮断
 - `removeparam`によるクリック計測パラメータ除去（トップレベル遷移を含む）
-- `$to`、`denyallow`、`method`、party/domain/type条件をDNRへ直接コンパイル
+- `$cookie`ルールのdocument.cookie即時遮断とcookie jar cleanup
+- `$to`、`denyallow`、`method`、party/domain/type条件、domain-scoped `*`ルールをDNRへ直接コンパイル
 - surrogate redirectによる互換性維持（Google IMA、AdSense、GPT、GA、popads等）
-- scriptlet/inline/procedural cosmeticをdocument_startでMAIN world適用
+- scriptlet/inlineをdocument_startでMAIN world適用、procedural cosmeticもdocument_startで適用
 - HLS/DASH/動画プレイヤー広告防御、popup decoy、アンチアドブロック検知回避
-- サイト別ホワイトリスト（拡張アイコンから切替）
+- サイト別ホワイトリスト（拡張アイコンから切替。network/早期防御の両方をバイパス）
 - Web-accessible surrogate resourceを同梱し、単なるhard blockによるサイト崩壊を低減
 
 ## インストール
@@ -32,6 +33,7 @@ Chrome 120以降を対象にしています。
 ```sh
 python3 tools/update_filters.py
 python3 tools/build.py
+python3 tools/test_build.py
 python3 tools/validate.py
 python3 tools/browser_validate.py
 python3 tools/package.py
@@ -51,8 +53,9 @@ load unpackedできます。
 - `advanced-scriptlets.js`: scriptletライブラリ
 - `extended-css.js`, `procedural-page.js`: procedural cosmetic engine
 - `tools/build.py`: filter listからDNR/cosmetic payloadを生成
-- `tools/validate.py`: manifest/DNR/resource整合性検証
-- `tools/browser_validate.py`: Ubuntu上の実ChromeでDNR/cosmetic/surrogate/popup/videoを検証
+- `tools/test_build.py`: DNR/removeparam/domain変換の単体テスト
+- `tools/validate.py`: manifest/DNR/resource/payload整合性検証
+- `tools/browser_validate.py`: Ubuntu上の実ChromeでDNR/cosmetic/scriptlet/procedural/allowlist/surrogate/popup/videoを検証
 - `tools/package.py`: 配布ZIP作成
 
 ## プライバシー

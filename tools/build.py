@@ -156,7 +156,7 @@ IGNORED_OPTIONS = {
     "shide", "specifichide", "xhr", "_",
 }
 UNSUPPORTED_MODIFIERS = {
-    "csp", "header", "permissions", "replace", "uritransform", "urlskip", "webrtc", "xattr",
+    "permissions", "replace", "uritransform", "urlskip", "webrtc", "xattr",
 }
 
 
@@ -251,6 +251,161 @@ def redirect_extension_path(resource: str) -> str | None:
     return "/resources/" + filename if filename else None
 
 
+def escape_header_literal(text: str) -> str:
+    return text.replace("*", r"\*").replace("?", r"\?")
+
+
+def regex_header_patterns(regex: str) -> list[str] | None:
+    """Convert a fixed-shape header regex to DNR wildcard patterns.
+
+    Fixed-width character classes become '?'. That is intentionally slightly
+    wider than the regex, but preserves the exact length, literals, and anchor
+    shape of high-value server fingerprints which Chrome otherwise cannot use.
+    Variable-width classes remain unsupported rather than overblocking broadly.
+    """
+    if regex.startswith("/"):
+        closing = regex.rfind("/")
+        if closing <= 0:
+            return None
+        flags = regex[closing + 1:]
+        regex = regex[1:closing]
+        if flags not in {"", "i"}:
+            return None
+    anchored_start = regex.startswith("^")
+    anchored_end = regex.endswith("$") and not regex.endswith(r"\$")
+    if anchored_start:
+        regex = regex[1:]
+    if anchored_end:
+        regex = regex[:-1]
+
+    def read_group(text: str, start: int) -> tuple[list[str], int] | None:
+        depth = 1
+        pos = start
+        while pos < len(text):
+            if text[pos] == "\\":
+                pos += 2
+                continue
+            if text[pos] == "(":
+                depth += 1
+            elif text[pos] == ")":
+                depth -= 1
+                if depth == 0:
+                    body = text[start:pos]
+                    parts = body.split("|")
+                    if not parts or any(not part or re.search(r"[\\^$.|?*+()\[\]{}]", part) for part in parts):
+                        return None
+                    return parts, pos + 1
+            pos += 1
+        return None
+
+    atoms: list[list[str]] = []
+    pos = 0
+    while pos < len(regex):
+        ch = regex[pos]
+        atom: list[str]
+        if ch == "\\":
+            if pos + 1 >= len(regex):
+                return None
+            escaped = regex[pos + 1]
+            if escaped == "d":
+                atom = ["?"]
+            elif escaped in ".+*?/()[]{}|^$\\- ,\"'":
+                atom = [escape_header_literal(escaped)]
+            else:
+                return None
+            pos += 2
+        elif ch == "[":
+            end = pos + 1
+            if end < len(regex) and regex[end] == "^":
+                end += 1
+            while end < len(regex):
+                if regex[end] == "\\":
+                    end += 2
+                    continue
+                if regex[end] == "]":
+                    break
+                end += 1
+            if end >= len(regex):
+                return None
+            atom = ["?"]
+            pos = end + 1
+        elif ch == "(":
+            grouped = read_group(regex, pos + 1)
+            if grouped is None:
+                return None
+            parts, pos = grouped
+            atom = [escape_header_literal(part) for part in parts]
+        elif ch in "^$.|?*+(){}":
+            return None
+        else:
+            atom = [escape_header_literal(ch)]
+            pos += 1
+
+        repeat = 1
+        if pos < len(regex) and regex[pos] == "{":
+            end = regex.find("}", pos + 1)
+            if end == -1:
+                return None
+            quantity = regex[pos + 1:end]
+            if not re.fullmatch(r"\d{1,3}", quantity):
+                return None
+            repeat = int(quantity)
+            if repeat < 1 or repeat > 128:
+                return None
+            pos = end + 1
+        elif pos < len(regex) and regex[pos] in "?*+":
+            return None
+        atoms.append([piece * repeat for piece in atom])
+        if len(atoms) > 128:
+            return None
+
+    patterns = [""]
+    for choices in atoms:
+        patterns = [prefix + choice for prefix in patterns for choice in choices]
+        if len(patterns) > 12:
+            return None
+    out = []
+    for pattern in patterns:
+        if not anchored_start:
+            pattern = "*" + pattern
+        if not anchored_end:
+            pattern += "*"
+        if pattern not in out:
+            out.append(pattern)
+    return out or None
+
+
+def regex_header_pattern(regex: str) -> str | None:
+    patterns = regex_header_patterns(regex)
+    return patterns[0] if patterns and len(patterns) == 1 else None
+
+
+def parse_header_option(option: str) -> tuple[dict, bool] | None:
+    value = option.split("=", 1)[1].strip()
+    if ":" in value:
+        header, expected = value.split(":", 1)
+    else:
+        header, expected = value, ""
+    header = header.strip().lower()
+    if not re.fullmatch(r"[!#$%&'*+.^_`|~0-9a-z-]+", header):
+        return None
+    negated = expected.startswith("~")
+    if negated:
+        expected = expected[1:]
+    details = {"header": header}
+    if expected:
+        if expected.startswith("/"):
+            patterns = regex_header_patterns(expected)
+            if patterns is None:
+                return None
+            details["values"] = patterns
+        else:
+            # uBO/AdGuard plain header strings use the same '*' and '?' wildcard
+            # syntax as Chrome's HeaderInfo values.
+            details["values"] = [expected]
+    return details, negated
+
+
 def parse_dnr_options(text: str) -> dict:
     out = {
         "types": set(), "not_types": set(), "domains": [], "excluded_domains": [],
@@ -259,6 +414,7 @@ def parse_dnr_options(text: str) -> dict:
         "request_domains": [], "excluded_request_domains": [],
         "request_methods": [], "excluded_request_methods": [],
         "removeparam": None, "removeparam_bare": False,
+        "response_headers": [], "excluded_response_headers": [], "remove_headers": [], "remove_request_headers": [], "csp": None, "csp_present": False,
     }
     for raw in sc.split_modifier_options(text):
         if not raw:
@@ -295,6 +451,37 @@ def parse_dnr_options(text: str) -> dict:
             if parsed is None or parsed[1]:
                 raise sc.Skip("unsupported-denyallow-option")
             out["excluded_request_domains"].extend(parsed[0])
+        elif name == "csp":
+            out["csp_present"] = True
+            out["csp"] = ""
+        elif name.startswith("csp="):
+            csp_value = raw.split("=", 1)[1].strip()
+            # DNR header values are ASCII-ish HTTP header values. CSP sandbox
+            # and source-list directives used by filter lists fit that shape;
+            # reject controls/whitespace at the edges rather than weakening
+            # or inventing policy semantics.
+            if not csp_value or any(ord(ch) < 32 or ord(ch) == 127 for ch in csp_value):
+                raise sc.Skip("invalid-csp")
+            out["csp_present"] = True
+            out["csp"] = csp_value
+        elif name.startswith("removeheader="):
+            header_spec = raw.split("=", 1)[1].strip().lower()
+            if header_spec.startswith("request:"):
+                header_name = header_spec.split(":", 1)[1]
+                if header_name not in {"referer", "user-agent", "cookie"}:
+                    raise sc.Skip("unsafe-request-removeheader")
+                out["remove_request_headers"].append(header_name)
+            else:
+                header_name = header_spec.split(":", 1)[-1]
+                if header_name not in {"location", "refresh", "report-to", "set-cookie"}:
+                    raise sc.Skip("unsafe-removeheader")
+                out["remove_headers"].append(header_name)
+        elif name.startswith("header="):
+            parsed_header = parse_header_option(raw)
+            if parsed_header is None:
+                raise sc.Skip("complex-header-rule")
+            header_details, header_negated = parsed_header
+            (out["excluded_response_headers"] if header_negated else out["response_headers"]).append(header_details)
         elif name.startswith("method="):
             valid_methods = {"connect", "delete", "get", "head", "options", "patch", "post", "put", "other"}
             methods = []
@@ -417,10 +604,10 @@ def network_rule_to_dnr(line: str, source: str) -> dict | None:
             raise sc.Skip("regex")
         condition["regexFilter"] = regex
     else:
-        if not pattern_text and (opts["removeparam"] or opts["removeparam_bare"]):
+        if not pattern_text and (opts["removeparam"] or opts["removeparam_bare"] or (opts["csp_present"] and opts["domains"])):
             # A filter consisting only of $removeparam is intentionally global.
-            # Chrome rejects an empty urlFilter, while '*' is the equivalent
-            # match-all pattern.
+            # Domain-scoped header policies likewise need a match-all URL once
+            # their narrowing initiator/request domains are represented.
             condition["urlFilter"] = "*"
         else:
             condition["urlFilter"] = normalize_url_pattern(pattern_text, opts)
@@ -441,6 +628,10 @@ def network_rule_to_dnr(line: str, source: str) -> dict | None:
         condition["requestMethods"] = opts["request_methods"]
     if opts["excluded_request_methods"]:
         condition["excludedRequestMethods"] = opts["excluded_request_methods"]
+    if opts["response_headers"]:
+        condition["responseHeaders"] = opts["response_headers"]
+    if opts["excluded_response_headers"]:
+        condition["excludedResponseHeaders"] = opts["excluded_response_headers"]
 
     positive_types = set(opts["types"])
     negative_types = set(opts["not_types"])
@@ -448,6 +639,8 @@ def network_rule_to_dnr(line: str, source: str) -> dict | None:
         # Unlike ordinary block rules, query stripping must also run for the
         # top-level navigation that carries click-tracking parameters.
         positive_types.update(ALL_DNR_TYPES)
+    if opts["csp_present"] and not positive_types and not negative_types:
+        positive_types.update({"main_frame", "sub_frame"})
     if positive_types and negative_types:
         positive_types -= negative_types
         negative_types = set()
@@ -459,6 +652,11 @@ def network_rule_to_dnr(line: str, source: str) -> dict | None:
     # main_frame. This matches ordinary network-filter semantics and avoids
     # turning every typeless ad/tracker host rule into a top-level navigation block.
 
+    if allow and (opts["response_headers"] or opts["excluded_response_headers"]):
+        # Header exceptions disable other header-dependent rules; turning them
+        # into ordinary network allow rules would wrongly unblock the URL even
+        # when no header matches. There are currently no such upstream rules.
+        raise sc.Skip("header-exception-runtime")
     if allow and (opts["removeparam"] or opts["removeparam_bare"]):
         # A removeparam exception must not become a broad network allow rule.
         # The runtime removeparam engine applies these exceptions exactly.
@@ -467,7 +665,13 @@ def network_rule_to_dnr(line: str, source: str) -> dict | None:
         raise sc.Skip("conflicting-redirect-removeparam")
 
     important = opts["important"]
-    if allow and opts["document"]:
+    if allow and opts["csp_present"]:
+        # uBO-compatible modifier exceptions use a low-priority document allow:
+        # enough to suppress this extension's header modification for the exact
+        # document, without outranking ordinary higher-priority network blocks.
+        action = {"type": "allow"}
+        priority = 1
+    elif allow and opts["document"]:
         frame_only = not positive_types or positive_types <= {"main_frame", "sub_frame"}
         if frame_only:
             action = {"type": "allowAllRequests"}
@@ -481,6 +685,37 @@ def network_rule_to_dnr(line: str, source: str) -> dict | None:
     elif allow:
         action = {"type": "allow"}
         priority = 5 if important else 3
+    elif opts["response_headers"] or opts["excluded_response_headers"]:
+        # uBO gives response-header blockers elevated priority: they are narrow
+        # server-fingerprint rules and should not be neutralized by unrelated
+        # generic network exceptions. User allowlist session rules still win.
+        action = {"type": "block"}
+        priority = 30 if important else 10
+    elif opts["csp_present"]:
+        if not opts["csp"]:
+            raise sc.Skip("invalid-csp")
+        action = {
+            "type": "modifyHeaders",
+            "responseHeaders": [{"header": "content-security-policy", "operation": "append", "value": opts["csp"]}],
+        }
+        priority = 4 if important else 2
+    elif opts["remove_headers"] or opts["remove_request_headers"]:
+        if not positive_types and not negative_types:
+            if opts["remove_headers"]:
+                # Location/refresh removal is meaningful for documents. Ordinary
+                # typeless network rules omit main_frame by default in Chrome, so
+                # explicitly retain the document types these filters target.
+                condition["resourceTypes"] = ["main_frame", "sub_frame"]
+            else:
+                # Request-header stripping is meaningful for every resource type,
+                # including the top-level document omitted by Chrome's default.
+                condition["resourceTypes"] = sorted(ALL_DNR_TYPES)
+        action = {"type": "modifyHeaders"}
+        if opts["remove_headers"]:
+            action["responseHeaders"] = [{"header": header, "operation": "remove"} for header in sorted(set(opts["remove_headers"]))]
+        if opts["remove_request_headers"]:
+            action["requestHeaders"] = [{"header": header, "operation": "remove"} for header in sorted(set(opts["remove_request_headers"]))]
+        priority = 4 if important else 2
     elif opts["removeparam"] or opts["removeparam_bare"]:
         if opts["removeparam_bare"]:
             transform = {"query": ""}
@@ -510,6 +745,319 @@ def network_rule_to_dnr(line: str, source: str) -> dict | None:
         "_source": source,
         "_important": important,
     }
+
+
+def compile_privacy_header_rules() -> list[dict]:
+    """Remove browser ad-measurement headers which have no content function.
+
+    Attribution Reporting and Topics are advertising measurement mechanisms.
+    Permissions-Policy rules disable the API surface in documents, while these
+    network-level removals cover the header channel itself on subresource
+    requests too. Localhost is excluded for development debugging.
+    """
+    local_exclusions = ["localhost", "127.0.0.1", "0.0.0.0"]
+    return [
+        {
+            "priority": 2,
+            "action": {
+                "type": "modifyHeaders",
+                "requestHeaders": [{"header": "attribution-reporting-eligible", "operation": "remove"}],
+                "responseHeaders": [
+                    {"header": "attribution-reporting-register-source", "operation": "remove"},
+                    {"header": "attribution-reporting-register-trigger", "operation": "remove"},
+                    {"header": "attribution-reporting-register-os-source", "operation": "remove"},
+                    {"header": "attribution-reporting-register-os-trigger", "operation": "remove"},
+                ],
+            },
+            "condition": {
+                "urlFilter": "*",
+                "excludedRequestDomains": local_exclusions,
+                "resourceTypes": sorted(ALL_DNR_TYPES),
+            },
+            "_regex": False,
+            "_source": "privacy-headers",
+            "_important": False,
+        },
+        {
+            "priority": 2,
+            "action": {
+                "type": "modifyHeaders",
+                "responseHeaders": [{"header": "observe-browsing-topics", "operation": "remove"}],
+            },
+            "condition": {
+                "urlFilter": "*",
+                "excludedRequestDomains": local_exclusions,
+                "resourceTypes": sorted(ALL_DNR_TYPES),
+            },
+            "_regex": False,
+            "_source": "privacy-headers",
+            "_important": False,
+        },
+    ]
+
+
+def compile_cookie_header_rules(texts: list[tuple[str, str]]) -> tuple[list[dict], Counter]:
+    """Compile bare `$cookie` host rules into network-level header removal.
+
+    Chrome cannot remove one named cookie from a Cookie header with DNR, but a
+    bare rule intentionally blocks all cookies for that target. Removing both
+    Cookie and Set-Cookie is stronger than post-write cookie-jar cleanup and is
+    impossible in Safari.
+    """
+    rules: list[dict] = []
+    stats: Counter = Counter()
+    seen: set[str] = set()
+    for source, text in texts:
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line or line.startswith(("!", "@@")) or "$cookie" not in line.lower() or "$cookie=" in line.lower():
+                continue
+            try:
+                target, options_text = sc.split_raw_options(line)
+            except Exception:
+                stats["parse-error"] += 1
+                continue
+            options = [part.strip().lower() for part in sc.split_modifier_options(options_text)]
+            if "cookie" not in options:
+                continue
+            host = extract_simple_host_pattern(target)
+            # Context-only bare rules such as `$cookie,domain=...` cannot be
+            # mapped safely: stripping every Cookie header from every request
+            # initiated by that site would break ordinary login/state there.
+            non_cookie_options = [item for item in options if item != "cookie"]
+            if not host or non_cookie_options:
+                stats["unsupported-scope"] += 1
+                continue
+            key = host
+            if key in seen:
+                stats["duplicate"] += 1
+                continue
+            seen.add(key)
+            rules.append({
+                "priority": 2,
+                "action": {
+                    "type": "modifyHeaders",
+                    "requestHeaders": [{"header": "cookie", "operation": "remove"}],
+                    "responseHeaders": [{"header": "set-cookie", "operation": "remove"}],
+                },
+                "condition": {
+                    "urlFilter": "||" + host + "^",
+                    "resourceTypes": sorted(ALL_DNR_TYPES),
+                },
+                "_regex": False,
+                "_source": source,
+                "_important": False,
+            })
+            stats["entries"] += 1
+    return rules, stats
+
+
+def compile_permissions_policy_rules(texts: list[tuple[str, str]]) -> tuple[list[dict], Counter]:
+    """Compile safe global `$permissions` rules into Permissions-Policy headers.
+
+    Chrome can enforce these before page JavaScript starts, unlike Safari or
+    API-only hooks. Host exceptions are folded into exclusions; path-scoped
+    exceptions become low-priority document allows as in uBO's DNR conversion.
+    """
+    global_rules: dict[str, dict] = {}
+    scoped_rules: list[dict] = []
+    exception_rules: list[dict] = []
+    stats: Counter = Counter()
+    localhost_exclusions = ["localhost", "127.0.0.1", "0.0.0.0"]
+    permission_re = re.compile(r"^[!0-9a-z-]+$")
+
+    for source, text in texts:
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line or line.startswith("!") or "permissions=" not in line.lower():
+                continue
+            exception = line.startswith("@@")
+            effective = line[2:] if exception else line
+            try:
+                target, options_text = sc.split_raw_options(effective)
+            except Exception:
+                stats["parse-error"] += 1
+                continue
+            permission_option = None
+            domains_text = ""
+            document_only = False
+            for option in sc.split_modifier_options(options_text):
+                lower = option.lower()
+                if lower.startswith("permissions="):
+                    permission_option = option.split("=", 1)[1].strip()
+                elif lower.startswith(("domain=", "from=")):
+                    domains_text = option.split("=", 1)[1]
+                elif lower in {"document", "main_frame", "sub_frame"}:
+                    document_only = True
+            if not permission_option:
+                continue
+            permission = permission_option.split("=", 1)[0].strip().lower()
+            if not permission_re.fullmatch(permission):
+                stats["invalid-permission"] += 1
+                continue
+
+            if exception:
+                host = extract_simple_host_pattern(target)
+                if host and target.startswith("||") and "/" not in target[2:].rstrip("^"):
+                    key = permission
+                    global_rules.setdefault(key, {"excluded": set()})
+                    global_rules[key]["excluded"].add(host)
+                    stats["exceptions"] += 1
+                elif target and target.isascii() and valid_url_filter_pattern(target) and not target.startswith("/"):
+                    exception_rules.append({
+                        "priority": 1,
+                        "action": {"type": "allow"},
+                        "condition": {
+                            "urlFilter": target,
+                            "resourceTypes": ["main_frame", "sub_frame"],
+                        },
+                        "_regex": False,
+                        "_source": source,
+                        "_important": False,
+                    })
+                    stats["path-exception-rules"] += 1
+                else:
+                    stats["path-or-complex-exception"] += 1
+                continue
+
+            host = extract_simple_host_pattern(target)
+            global_target = target in {"*", "/.*/"} or target.startswith("*|")
+            positive_domains: list[str] = []
+            negative_domains: list[str] = []
+            unsupported_domains = False
+            for item in domains_text.split("|"):
+                item = item.strip()
+                if not item:
+                    continue
+                neg = item.startswith("~")
+                if neg:
+                    item = item[1:]
+                normalized = ascii_domain(item)
+                if not normalized or "*" in normalized or "/" in normalized:
+                    # The upstream localhost exclusions contain non-DNR forms
+                    # such as [::1] and the pseudo-host "local". Dropping those
+                    # only widens coverage on a few loopback spellings; dropping
+                    # the whole privacy rule would lose its protection everywhere.
+                    if neg and item in {"[::1]", "[::]", "local"}:
+                        continue
+                    unsupported_domains = True
+                    continue
+                (negative_domains if neg else positive_domains).append(normalized)
+            if unsupported_domains:
+                stats["unsupported-domain"] += 1
+                continue
+
+            if global_target and not positive_domains:
+                entry = global_rules.setdefault(permission, {"excluded": set()})
+                entry["excluded"].update(localhost_exclusions)
+                entry["excluded"].update(negative_domains)
+                stats["global-positive"] += 1
+            elif host and not positive_domains:
+                positive_domains = [host]
+            if positive_domains:
+                condition = {
+                    "urlFilter": "*",
+                    "requestDomains": sorted(set(positive_domains)),
+                    "resourceTypes": ["main_frame", "sub_frame"],
+                }
+                if negative_domains:
+                    condition["excludedRequestDomains"] = sorted(set(negative_domains))
+                scoped_rules.append({
+                    "priority": 2,
+                    "action": {"type": "modifyHeaders", "responseHeaders": [{"header": "permissions-policy", "operation": "append", "value": permission + "=()"}]},
+                    "condition": condition,
+                    "_regex": False,
+                    "_source": source,
+                    "_important": False,
+                })
+                stats["scoped-positive"] += 1
+            elif not global_target:
+                stats["complex-target"] += 1
+
+    rules = list(exception_rules) + list(scoped_rules)
+    for permission, details in sorted(global_rules.items()):
+        condition = {
+            "urlFilter": "*",
+            "resourceTypes": ["main_frame", "sub_frame"],
+            "excludedRequestDomains": sorted(details["excluded"]),
+        }
+        rules.append({
+            "priority": 2,
+            "action": {"type": "modifyHeaders", "responseHeaders": [{"header": "permissions-policy", "operation": "append", "value": permission + "=()"}]},
+            "condition": condition,
+            "_regex": False,
+            "_source": "permissions-policy",
+            "_important": False,
+        })
+        stats["entries"] += 1
+    stats["entries"] += len(scoped_rules)
+    return rules, stats
+
+
+def compile_responseheader_removals(texts: list[tuple[str, str]]) -> tuple[list[dict], Counter]:
+    """Compile uBO `##^responseheader()` document rules to DNR modifyHeaders.
+
+    This is a Chrome-specific capability: Safari cannot remove Location/Refresh
+    headers before the document navigation machinery consumes them. Only the
+    same conservative header set uBO permits is accepted.
+    """
+    safe_headers = {"location", "refresh", "report-to", "set-cookie"}
+    rules: list[dict] = []
+    stats: Counter = Counter()
+    seen: set[str] = set()
+    pattern = re.compile(r"^([^#]+)##\^responseheader\(([!#$%&'*+.^_`|~0-9a-z-]+)\)\s*$", re.IGNORECASE)
+    for source, text in texts:
+        for raw in text.splitlines():
+            line = raw.strip()
+            if "#@#^responseheader" in line.lower():
+                stats["exception-runtime"] += 1
+                continue
+            match = pattern.match(line)
+            if not match:
+                continue
+            header = match.group(2).lower()
+            if header not in safe_headers:
+                stats["unsafe-header"] += 1
+                continue
+            domains = []
+            unsupported = False
+            for domain in match.group(1).split(","):
+                domain = domain.strip()
+                if not domain or domain.startswith("~"):
+                    unsupported = True
+                    continue
+                normalized = ascii_domain(domain)
+                if not normalized or "*" in normalized or "/" in normalized:
+                    unsupported = True
+                    continue
+                domains.append(normalized)
+            domains = sorted(set(domains))
+            if unsupported or not domains:
+                stats["unsupported-domain"] += 1
+                continue
+            rule = {
+                "priority": 2,
+                "action": {
+                    "type": "modifyHeaders",
+                    "responseHeaders": [{"header": header, "operation": "remove"}],
+                },
+                "condition": {
+                    "urlFilter": "*",
+                    "requestDomains": domains,
+                    "resourceTypes": ["main_frame", "sub_frame"],
+                },
+                "_regex": False,
+                "_source": source,
+                "_important": False,
+            }
+            key = json.dumps({"a": rule["action"], "c": rule["condition"]}, sort_keys=True, separators=(",", ":"))
+            if key in seen:
+                stats["duplicate"] += 1
+                continue
+            seen.add(key)
+            rules.append(rule)
+            stats["entries"] += 1
+    return rules, stats
 
 
 def iter_network_rules(texts: list[tuple[str, str]]) -> tuple[list[dict], Counter, list[dict]]:
@@ -1197,6 +1745,11 @@ def main() -> int:
     print(f"loaded {len(texts)} filter lists")
 
     network_rules, skipped, removeparam_exceptions = iter_network_rules(texts)
+    responseheader_rules, responseheader_stats = compile_responseheader_removals(texts)
+    permissions_rules, permissions_stats = compile_permissions_policy_rules(texts)
+    cookie_header_rules, cookie_header_stats = compile_cookie_header_rules(texts)
+    privacy_header_rules = compile_privacy_header_rules()
+    network_rules = responseheader_rules + permissions_rules + cookie_header_rules + privacy_header_rules + network_rules
     network_rules = apply_removeparam_exceptions(network_rules, removeparam_exceptions)
     network_rules = synthesize_global_removeparam_rules(network_rules)
     network_rules = merge_removeparam_rules(network_rules)
@@ -1223,6 +1776,10 @@ def main() -> int:
         "networkCandidatesBySource": dict(Counter(rule.get("_source", "unknown") for rule in network_rules).most_common()),
         "networkSelected": len(selected),
         "removeparamExceptions": len(removeparam_exceptions),
+        "responseheaderRules": dict(responseheader_stats),
+        "permissionsPolicyRules": dict(permissions_stats),
+        "cookieHeaderRules": dict(cookie_header_stats),
+        "privacyHeaderRules": len(privacy_header_rules),
         "selectedBySource": dict(Counter(rule.get("_source", "unknown") for rule in selected).most_common()),
         "dnrFiles": dnr_info["files"],
         "dnrBytes": dnr_info["bytes"],

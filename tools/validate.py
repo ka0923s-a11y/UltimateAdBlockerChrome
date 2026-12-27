@@ -55,6 +55,11 @@ def main() -> int:
         return 1
     if manifest.get("manifest_version") != 3:
         fail(errors, "manifest_version must be 3")
+    try:
+        if int(str(manifest.get("minimum_chrome_version", "0")).split(".", 1)[0]) < 128:
+            fail(errors, "minimum_chrome_version must be at least 128 for response-header filtering")
+    except (TypeError, ValueError):
+        fail(errors, "invalid minimum_chrome_version")
     if "cookies" not in manifest.get("permissions", []):
         fail(errors, "cookies permission missing for cookie-rule enforcement")
     for file in [manifest.get("background", {}).get("service_worker")]:
@@ -81,6 +86,8 @@ def main() -> int:
     regex_count = 0
     redirect_count = 0
     transform_count = 0
+    modify_count = 0
+    response_header_condition_count = 0
     for item in rulesets:
         path = ROOT / item.get("path", "")
         if not item.get("enabled"):
@@ -123,10 +130,45 @@ def main() -> int:
                 fail(errors, f"empty resourceTypes in rule {rid}")
             if "requestMethods" in condition and "excludedRequestMethods" in condition:
                 fail(errors, f"method condition conflict in rule {rid}")
+            for prop in ("responseHeaders", "excludedResponseHeaders"):
+                if prop not in condition:
+                    continue
+                header_infos = condition.get(prop)
+                if not isinstance(header_infos, list) or not header_infos:
+                    fail(errors, f"invalid {prop} condition in rule {rid}")
+                    continue
+                response_header_condition_count += len(header_infos)
+                for header_info in header_infos:
+                    header_name = header_info.get("header") if isinstance(header_info, dict) else None
+                    values = header_info.get("values", []) if isinstance(header_info, dict) else []
+                    excluded_values = header_info.get("excludedValues", []) if isinstance(header_info, dict) else []
+                    if not isinstance(header_name, str) or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", header_name):
+                        fail(errors, f"invalid response header name in rule {rid}")
+                    if values and excluded_values:
+                        fail(errors, f"conflicting response header values in rule {rid}")
+                    if values and (not isinstance(values, list) or any(not isinstance(value, str) or not value.isascii() for value in values)):
+                        fail(errors, f"invalid response header values in rule {rid}")
             action = rule.get("action", {})
             if action.get("type") == "allowAllRequests":
                 if not included or included - {"main_frame", "sub_frame"}:
                     fail(errors, f"invalid allowAllRequests types in rule {rid}")
+            if action.get("type") == "modifyHeaders":
+                modify_count += 1
+                if not action.get("requestHeaders") and not action.get("responseHeaders"):
+                    fail(errors, f"empty modifyHeaders action in rule {rid}")
+                for prop in ("requestHeaders", "responseHeaders"):
+                    for header_info in action.get(prop, []) or []:
+                        header_name = header_info.get("header")
+                        operation = header_info.get("operation")
+                        value = header_info.get("value")
+                        if not isinstance(header_name, str) or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", header_name):
+                            fail(errors, f"invalid modified header name in rule {rid}")
+                        if operation not in {"append", "set", "remove"}:
+                            fail(errors, f"invalid modified header operation in rule {rid}")
+                        if operation in {"append", "set"} and not isinstance(value, str):
+                            fail(errors, f"missing modified header value in rule {rid}")
+                        if operation == "remove" and "value" in header_info:
+                            fail(errors, f"remove header operation has a value in rule {rid}")
             if action.get("type") == "redirect":
                 redirect_count += 1
                 redirect = action.get("redirect", {})
@@ -249,7 +291,7 @@ def main() -> int:
         except Exception as error:
             fail(errors, f"invalid build-report.json: {error}")
     print(f"validated {total} DNR rules in {len(rulesets)} rulesets")
-    print(f"redirect rules: {redirect_count}; transform redirects: {transform_count}; regex rules: {regex_count}")
+    print(f"redirect rules: {redirect_count}; transform redirects: {transform_count}; regex rules: {regex_count}; modifyHeaders rules: {modify_count}; responseHeader conditions: {response_header_condition_count}")
     if errors:
         for message in errors[:100]:
             print("ERROR", message)

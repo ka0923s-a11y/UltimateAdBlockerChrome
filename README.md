@@ -11,8 +11,13 @@ GitHub Actionsは使いません。ビルド・検証・ZIP作成はローカル
 - 36のフィルタリストから約33万件の静的DNRルールを生成
 - 広告/トラッカー/マルウェア/ポップアップ基盤のネットワーク遮断
 - `removeparam`によるクリック計測パラメータ除去（トップレベル遷移を含む）
-- `$cookie`ルールのdocument.cookie即時遮断とcookie jar cleanup
+- `$cookie`ルールのdocument.cookie即時遮断、cookie jar cleanup、bareルールのCookie/Set-Cookieヘッダー除去
 - `$to`、`denyallow`、`method`、party/domain/type条件、domain-scoped `*`ルールをDNRへ直接コンパイル
+- `$header`ルールをChrome 128+のresponseHeaders条件へコンパイルし、広告サーバーのETag/Via/Link/独自ヘッダー指紋で遮断
+- `$csp`をネットワーク段階のContent-Security-Policy追加へコンパイルし、meta CSPより早くanti-adblock scriptを抑制
+- `$permissions`をPermissions-Policyヘッダーへコンパイルし、Topics、Protected Audience、Attribution Reporting、Private State Token等を無効化
+- `$removeheader`と`##^responseheader()`でLocation/Refresh/Set-Cookie除去、request側Referer/User-Agent除去を実行
+- Attribution Reporting/Topicsの広告計測ヘッダーをネットワーク段階で除去
 - surrogate redirectによる互換性維持（Google IMA、AdSense、GPT、GA、popads等）
 - scriptlet/inlineをdocument_startでMAIN world適用、procedural cosmeticもdocument_startで適用
 - HLS/DASH/動画プレイヤー広告防御、popup decoy、アンチアドブロック検知回避
@@ -26,7 +31,7 @@ GitHub Actionsは使いません。ビルド・検証・ZIP作成はローカル
 3. 右上の「デベロッパーモード」を有効にします。
 4. 「パッケージ化されていない拡張機能を読み込む」でこのディレクトリを選択します。
 
-Chrome 120以降を対象にしています。
+Chrome 128以降を対象にしています。
 
 ## ローカルビルド
 
@@ -55,7 +60,7 @@ load unpackedできます。
 - `tools/build.py`: filter listからDNR/cosmetic payloadを生成
 - `tools/test_build.py`: DNR/removeparam/domain変換の単体テスト
 - `tools/validate.py`: manifest/DNR/resource/payload整合性検証
-- `tools/browser_validate.py`: Ubuntu上の実ChromeでDNR/cosmetic/scriptlet/procedural/allowlist/surrogate/popup/videoを検証
+- `tools/browser_validate.py`: Ubuntu上の実ChromeでDNR/header/CSP/Permissions-Policy/cookie header/cosmetic/scriptlet/procedural/allowlist/surrogate/popup/videoを検証
 - `tools/package.py`: 配布ZIP作成
 
 ## プライバシー

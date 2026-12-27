@@ -349,15 +349,15 @@ async function syncAllowlistSessionRules(sites = null) {
   knownAllowlistHosts = hosts.slice();
   try {
     const existing = await chrome.declarativeNetRequest.getSessionRules();
-    const addRules = hosts.slice(0, 4500).map((host, index) => ({
-      id: index + 1,
+    const addRules = hosts.length ? [{
+      id: 1,
       priority: 100,
       action: { type: "allowAllRequests" },
       condition: {
-        requestDomains: [host],
+        requestDomains: hosts,
         resourceTypes: ["main_frame", "sub_frame"],
       },
-    }));
+    }] : [];
     await chrome.declarativeNetRequest.updateSessionRules({
       removeRuleIds: existing.map((rule) => rule.id),
       addRules,

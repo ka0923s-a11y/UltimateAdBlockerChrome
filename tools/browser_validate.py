@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -44,6 +45,43 @@ def free_port() -> int:
 
 class Recorder(SimpleHTTPRequestHandler):
     requests: list[str] = []
+    details: list[dict] = []
+
+    def send_response(self, code, message=None):
+        path = (getattr(self, "path", "") or "").split("?", 1)[0]
+        if path == "/redirect-source":
+            code = 302
+        super().send_response(code, message)
+
+    def version_string(self):
+        # The real upstream rule blocks first-party delivery scripts whose
+        # Server header matches openresty/*. Emit that fingerprint only for
+        # the block probe; the control probes keep the default Python banner.
+        if "nonce=101" in (getattr(self, "path", "") or ""):
+            return "openresty/1.21.0"
+        return super().version_string()
+
+    def guess_type(self, path):
+        if re.search(r"/(hblock|hallow|hwrong)/\d+$", str(path)):
+            return "text/javascript"
+        return super().guess_type(path)
+
+    def end_headers(self):
+        path = (getattr(self, "path", "") or "").split("?", 1)[0]
+        if path in {"/cookie-set", "/cookie-probe"}:
+            self.send_header("set-cookie", "uabc_cookie_header=1; path=/")
+            self.send_header("attribution-reporting-register-source", "{}")
+            self.send_header("observe-browsing-topics", "?1")
+        if path == "/redirect-source":
+            self.send_header("location", "/landed")
+        headers = getattr(self, "headers", None)
+        Recorder.details.append({
+            "path": path,
+            "cookie": headers.get("Cookie") if headers else None,
+            "userAgent": headers.get("User-Agent") if headers else None,
+            "referer": headers.get("Referer") if headers else None,
+        })
+        super().end_headers()
 
     def log_message(self, fmt, *args):
         line = fmt % args
@@ -57,7 +95,7 @@ def write_test_pages(directory: Path) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "cosmetic.html").write_text("""<!doctype html><meta charset=utf-8><title>cosmetic</title>
 <div class=adv-text id=adv>ad</div><div id=onetrust-consent-sdk>consent</div><script>const overlay=document.createElement('div');overlay.id='fixed-overlay-test';overlay.setAttribute('style','position: fixed; inset: 0px; z-index: 2147483647; pointer-events: auto;');document.documentElement.appendChild(overlay)</script>
-<script>window.resourceResults=[];function probe(t,s){const e=document.createElement(t);e.src=s;e.onload=()=>resourceResults.push([s,'load']);e.onerror=()=>resourceResults.push([s,'error']);document.body.appendChild(e)}probe('script','http://doubleclick.net:'+location.port+'/test.js');probe('img','https://medialhot.shop/test.gif')</script>
+<script>window.resourceResults=[];function probe(t,s){const e=document.createElement(t);e.src=s;e.onload=()=>resourceResults.push([s,'load']);e.onerror=()=>resourceResults.push([s,'error']);document.body.appendChild(e)}probe('script','http://doubleclick.net:'+location.port+'/test.js');probe('img','https://medialhot.shop/test.gif');probe('script','/_static/delivery.js?nonce=101');probe('script','/_static/delivery.js?nonce=102');probe('script','/_static/delivery.js?nonce=103')</script>
 """)
     (directory / "surrogate.html").write_text("""<!doctype html><meta charset=utf-8><title>surrogate</title>
 <script src="https://www.googlesyndication.com/pagead/js/adsbygoogle.js"></script>
@@ -68,6 +106,12 @@ def write_test_pages(directory: Path) -> None:
 <script>window.resourceResults=[];const e=document.createElement('script');e.src='http://doubleclick.net:'+location.port+'/test.js';e.onload=()=>resourceResults.push([e.src,'load']);e.onerror=()=>resourceResults.push([e.src,'error']);document.documentElement.appendChild(e)</script>
 """)
     (directory / "test.js").write_text("window.allowProbeServed=true;\n")
+    (directory / "_static").mkdir(exist_ok=True)
+    (directory / "_static" / "delivery.js").write_text("window.deliveryLoaded=true;\n")
+    (directory / "csp.html").write_text("""<!doctype html><meta charset=utf-8><title>csp</title><script>window.cspResults=[];const e=document.createElement('script');e.src='http://localtest.me:'+location.port+'/test.js';e.onload=()=>cspResults.push('load');e.onerror=()=>cspResults.push('error');document.documentElement.appendChild(e)</script>""")
+    (directory / "cookieprobe.html").write_text("""<!doctype html><meta charset=utf-8><title>cookieprobe</title><script>window.cookieProbeDone=false;const first=document.createElement('img');first.src='/cookie-set';first.onload=first.onerror=()=>setTimeout(()=>{const second=document.createElement('img');second.src='/cookie-probe';second.onload=second.onerror=()=>window.cookieProbeDone=true;document.documentElement.appendChild(second)},120);document.documentElement.appendChild(first)</script>""")
+    (directory / "redirect-source").write_text("redirect")
+    (directory / "landed").write_text("landed")
     (directory / "strip.html").write_text("<!doctype html><title>strip</title>ok")
     (directory / "video.html").write_text("""<!doctype html><meta charset=utf-8><title>video</title>
 <video id=v controls muted src="/noop.mp4"></video><script>
@@ -81,6 +125,7 @@ class Cdp:
     def __init__(self, url: str):
         self.ws = websocket.create_connection(url, suppress_origin=True, timeout=20)
         self.next_id = 0
+        self.events: list[dict] = []
 
     def cmd(self, method: str, params: dict | None = None):
         self.next_id += 1
@@ -90,6 +135,8 @@ class Cdp:
             reply = json.loads(self.ws.recv())
             if reply.get("id") == ident:
                 return reply
+            if reply.get("method"):
+                self.events.append(reply)
 
     def eval(self, expression: str):
         reply = self.cmd("Runtime.evaluate", {"expression": expression, "awaitPromise": True, "returnByValue": True})
@@ -122,6 +169,7 @@ def main() -> int:
     pages = tmp / "pages"
     write_test_pages(pages)
     Recorder.requests = []
+    Recorder.details = []
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), partial(Recorder, directory=str(pages)))
     server_port = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -134,7 +182,7 @@ def main() -> int:
         f"--user-data-dir={profile}",
         f"--remote-debugging-port={debug_port}",
         "--no-first-run",
-        "--host-resolver-rules=MAP doubleclick.net 127.0.0.1,MAP medialhot.shop 127.0.0.1",
+        "--host-resolver-rules=MAP doubleclick.net 127.0.0.1,MAP medialhot.shop 127.0.0.1,MAP abcdefghijk.com 127.0.0.1,MAP adblockbench.com 127.0.0.1,MAP uid.mavencoalition.io 127.0.0.1,MAP gestyy.com 127.0.0.1,MAP socialxup.com 127.0.0.1",
         f"--load-extension={ROOT}",
         "about:blank",
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, start_new_session=True)
@@ -241,6 +289,78 @@ def main() -> int:
             failures.append("document cookie blocking failed")
         if cookie.get("native") is not True:
             failures.append("cookie hook disguise missing")
+        resource_entries = cosmetic.get("resources") if isinstance(cosmetic.get("resources"), list) else []
+        def resource_status(fragment):
+            for item in resource_entries:
+                if isinstance(item, list) and len(item) > 1 and fragment in str(item[0]):
+                    return item[1]
+            return None
+        results["responseHeaderProbes"] = {
+            "block": resource_status("nonce=101"),
+            "allow": resource_status("nonce=102"),
+            "wrongValue": resource_status("nonce=103"),
+        }
+        if results["responseHeaderProbes"]["block"] != "error":
+            failures.append("response-header dependent blocking failed")
+        if results["responseHeaderProbes"]["allow"] != "load" or results["responseHeaderProbes"]["wrongValue"] != "load":
+            failures.append("response-header rule overblocked missing/wrong values")
+
+        def document_response_headers(fragment):
+            page.eval("1")
+            for event in reversed(page.events):
+                if event.get("method") != "Network.responseReceived":
+                    continue
+                response = event.get("params", {}).get("response", {})
+                if fragment in response.get("url", ""):
+                    return {str(key).lower(): value for key, value in response.get("headers", {}).items()}
+            return {}
+
+        strip_headers = document_response_headers("/strip.html")
+        results["permissionsPolicyHeader"] = strip_headers.get("permissions-policy", "")
+        for directive in ["browsing-topics=()", "join-ad-interest-group=()", "attribution-reporting=()"]:
+            if directive not in results["permissionsPolicyHeader"]:
+                failures.append("network-level Permissions-Policy injection missing")
+                break
+
+        page.cmd("Page.navigate", {"url": f"http://adblockbench.com:{server_port}/csp.html"})
+        time.sleep(3)
+        results["cspProbe"] = page.eval("window.cspResults")
+        csp_headers = document_response_headers("/csp.html")
+        results["cspHeader"] = csp_headers.get("content-security-policy", "")
+        if "script-src 'self'" not in results["cspHeader"]:
+            failures.append("network-level CSP injection missing")
+        if not (isinstance(results.get("cspProbe"), list) and "error" in results["cspProbe"]):
+            failures.append("injected CSP did not block cross-origin script")
+
+        page.cmd("Page.navigate", {"url": f"http://uid.mavencoalition.io:{server_port}/cookieprobe.html"})
+        time.sleep(3)
+        results["cookieHeaderProbeDone"] = page.eval("window.cookieProbeDone")
+        cookie_headers = document_response_headers("/cookie-set")
+        results["cookieSetHeaderRemoved"] = "set-cookie" not in cookie_headers
+        results["privacyHeadersRemoved"] = "attribution-reporting-register-source" not in cookie_headers and "observe-browsing-topics" not in cookie_headers
+        cookie_details = [item for item in Recorder.details if item.get("path") == "/cookie-probe"]
+        results["cookieHeaderProbe"] = cookie_details[-1] if cookie_details else None
+        if results["cookieSetHeaderRemoved"] is not True:
+            failures.append("network-level Set-Cookie removal failed")
+        if results["privacyHeadersRemoved"] is not True:
+            failures.append("network-level privacy header removal failed")
+        if not cookie_details or cookie_details[-1].get("cookie"):
+            failures.append("network-level Cookie request removal failed")
+
+        page.cmd("Page.navigate", {"url": f"http://gestyy.com:{server_port}/uatest"})
+        time.sleep(2)
+        ua_details = [item for item in Recorder.details if item.get("path") == "/uatest"]
+        results["userAgentRemoval"] = ua_details[-1] if ua_details else None
+        if not ua_details or ua_details[-1].get("userAgent"):
+            failures.append("network-level User-Agent removal failed")
+
+        page.cmd("Page.navigate", {"url": f"http://socialxup.com:{server_port}/redirect-source"})
+        time.sleep(2)
+        redirect_headers = document_response_headers("/redirect-source")
+        results["locationHeaderRemoved"] = "location" not in redirect_headers
+        results["redirectFollowed"] = any(item.get("path") == "/landed" for item in Recorder.details)
+        if results["locationHeaderRemoved"] is not True or results["redirectFollowed"] is True:
+            failures.append("network-level Location removal failed")
 
         page.cmd("Page.navigate", {"url": f"{base}/surrogate.html"})
         time.sleep(5)

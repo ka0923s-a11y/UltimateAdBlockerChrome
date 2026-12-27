@@ -1477,7 +1477,7 @@ def merge_removeparam_rules(rules: list[dict]) -> list[dict]:
     return out
 
 
-def trim_to_budget(rules: list[dict], budget: int = 330_000, regex_budget: int = 1000) -> tuple[list[dict], Counter]:
+def trim_to_budget(rules: list[dict], budget: int = 330_000, regex_budget: int = 1000) -> tuple[list[dict], Counter, list[dict]]:
     stats: Counter = Counter()
     # Exceptions and redirects are small compared with host blocks but determine
     # whether sites keep working. Reserve them before spending the budget on bulk blocks.
@@ -1495,10 +1495,12 @@ def trim_to_budget(rules: list[dict], budget: int = 330_000, regex_budget: int =
 
     ordered = sorted(enumerate(rules), key=lambda item: (rank(item[1]), item[0]))
     selected: list[dict] = []
+    overflow: list[dict] = []
     regex_count = 0
     for _, rule in ordered:
         if len(selected) >= budget:
             stats["budget-dropped"] += 1
+            overflow.append(rule)
             continue
         if rule.get("_regex"):
             if regex_count >= regex_budget:
@@ -1511,7 +1513,7 @@ def trim_to_budget(rules: list[dict], budget: int = 330_000, regex_budget: int =
     selected.sort(key=lambda rule: position[id(rule)])
     stats["regex-rules"] = regex_count
     stats["selected"] = len(selected)
-    return selected, stats
+    return selected, stats, overflow
 
 
 def write_dnr_rulesets(rules: list[dict]) -> dict:
@@ -1871,7 +1873,16 @@ def main() -> int:
     network_rules = synthesize_global_removeparam_rules(network_rules)
     network_rules = merge_removeparam_rules(network_rules)
     network_rules, merged_host_count = merge_host_rules(network_rules)
-    selected, trim_stats = trim_to_budget(network_rules)
+    selected, trim_stats, overflow = trim_to_budget(network_rules)
+    # Static rules stop at Chrome's hard global budget, but dynamic rules have a
+    # separate pool that empirically accepts about 30,000 entries. Overflow
+    # rules keep their ranked order, so the dynamic overflow file carries the
+    # most valuable remainder first; background.js installs as many as fit.
+    overflow_out = []
+    for rule in overflow[:60000]:
+        clean = {"priority": rule["priority"], "action": rule["action"], "condition": rule["condition"]}
+        overflow_out.append(clean)
+    (ROOT / "dnr" / "overflow.json").write_text(json.dumps(overflow_out, separators=(",", ":")))
     dnr_info = write_dnr_rulesets(selected)
     update_manifest(dnr_info)
 

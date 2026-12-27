@@ -818,11 +818,65 @@ function syncVideoShieldContentScript(knownSites) {
   return videoShieldRegistrationPromise;
 }
 
+
+const OVERFLOW_RULE_ID_BASE = 100001;
+let overflowSyncPromise = null;
+
+async function syncOverflowDynamicRules() {
+  if (!chrome.declarativeNetRequest?.updateDynamicRules) return false;
+  try {
+    const response = await fetch(chrome.runtime.getURL("dnr/overflow.json"));
+    if (!response.ok) return false;
+    const overflow = await response.json();
+    if (!Array.isArray(overflow)) return false;
+    // Dynamic rules persist across restarts. Reinstall only when the overflow
+    // generation changed, otherwise the startup cost is one storage read.
+    const fingerprint = String(overflow.length) + ":" + String(overflow[0] ? JSON.stringify(overflow[0].condition).length : 0) + ":" + chrome.runtime.getManifest().version;
+    const stored = await chrome.storage.local.get("ultimateblockerOverflowHash");
+    const existing = await chrome.declarativeNetRequest.getDynamicRules();
+    if (stored.ultimateblockerOverflowHash === fingerprint && existing.length > 0) return true;
+    const removeRuleIds = existing.map((rule) => rule.id);
+    const chunkSize = 5000;
+    let installed = 0;
+    for (let start = 0; start < overflow.length; start += chunkSize) {
+      const chunk = overflow.slice(start, start + chunkSize).map((rule, index) => ({
+        id: OVERFLOW_RULE_ID_BASE + start + index,
+        priority: rule.priority,
+        action: rule.action,
+        condition: rule.condition,
+      }));
+      try {
+        await chrome.declarativeNetRequest.updateDynamicRules({
+          removeRuleIds: start === 0 ? removeRuleIds : [],
+          addRules: chunk,
+        });
+        installed += chunk.length;
+      } catch (_) {
+        // The dynamic pool is smaller than the overflow file: keep whatever
+        // already installed and stop expanding.
+        break;
+      }
+    }
+    if (installed > 0) await chrome.storage.local.set({ ultimateblockerOverflowHash: fingerprint });
+    return installed > 0;
+  } catch (_) {
+    return false;
+  }
+}
+
+function syncOverflowDynamicRulesOnce() {
+  overflowSyncPromise = (overflowSyncPromise || Promise.resolve(false))
+    .catch(() => false)
+    .then(() => syncOverflowDynamicRules());
+  return overflowSyncPromise;
+}
+
 syncVideoShieldContentScript();
 syncAllowlistSessionRules();
+syncOverflowDynamicRulesOnce();
 loadAdvancedData().catch(() => {});
-chrome.runtime.onInstalled.addListener(() => { syncVideoShieldContentScript(); syncAllowlistSessionRules(); });
-chrome.runtime.onStartup.addListener(() => { syncVideoShieldContentScript(); syncAllowlistSessionRules(); });
+chrome.runtime.onInstalled.addListener(() => { syncVideoShieldContentScript(); syncAllowlistSessionRules(); syncOverflowDynamicRulesOnce(); });
+chrome.runtime.onStartup.addListener(() => { syncVideoShieldContentScript(); syncAllowlistSessionRules(); syncOverflowDynamicRulesOnce(); });
 
 function applyAdvancedLoaded(sender, host, ancestorHost = "") {
   const css = matchingCss(host, ancestorHost);

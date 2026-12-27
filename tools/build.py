@@ -813,6 +813,25 @@ def compile_privacy_header_rules() -> list[dict]:
             "_source": "privacy-headers",
             "_important": False,
         },
+        {
+            # Global Privacy Control opt-out signal (Sec-GPC). It is a pure
+            # request addition with no response-visible behavior change, so
+            # there is no site-breakage surface; jurisdictions honoring GPC
+            # treat it as a legal opt-out of sale/sharing of personal data.
+            "priority": 2,
+            "action": {
+                "type": "modifyHeaders",
+                "requestHeaders": [{"header": "sec-gpc", "operation": "set", "value": "1"}],
+            },
+            "condition": {
+                "urlFilter": "*",
+                "excludedRequestDomains": local_exclusions,
+                "resourceTypes": sorted(ALL_DNR_TYPES),
+            },
+            "_regex": False,
+            "_source": "privacy-headers",
+            "_important": False,
+        },
     ]
 
 

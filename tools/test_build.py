@@ -128,7 +128,7 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(build.regex_header_patterns(r"/^W\/\"[0-9a-f]{4}\"$/"), ['W/"????"'])
         self.assertEqual(build.regex_header_patterns(r"/^2\.\d (apache|nginx)$/"), ["2.? apache", "2.? nginx"])
         privacy = build.compile_privacy_header_rules()
-        self.assertEqual(len(privacy), 2)
+        self.assertEqual(len(privacy), 3)
         self.assertEqual(privacy[0]["action"]["requestHeaders"], [{"header": "attribution-reporting-eligible", "operation": "remove"}])
         self.assertIn("main_frame", privacy[0]["condition"]["resourceTypes"])
 

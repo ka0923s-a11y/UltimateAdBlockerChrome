@@ -595,9 +595,6 @@ def network_rule_to_dnr(line: str, source: str) -> dict | None:
         # video/popup shield implements these without losing nested redirect or
         # exception semantics, so a static approximation would only cause breakage.
         raise sc.Skip("popup-runtime-only")
-    if opts["redirect_option"] == "redirect-rule":
-        raise sc.Skip("conditional-redirect-rule")
-
     pattern_text = pattern_text.strip()
     condition: dict = {}
     regex_rule = len(pattern_text) > 2 and pattern_text.startswith("/") and pattern_text.endswith("/")
@@ -736,9 +733,21 @@ def network_rule_to_dnr(line: str, source: str) -> dict | None:
         priority = 2
     elif opts["redirect"]:
         path = redirect_extension_path(opts["redirect"])
+        conditional = opts["redirect_option"] == "redirect-rule"
         if path:
             action = {"type": "redirect", "redirect": {"extensionPath": path}}
-            priority = 2
+            if conditional:
+                # redirect-rule must yield to independent block rules. Sharing
+                # the normal block priority lets DNR's equal-priority precedence
+                # (block over redirect) reproduce uBO's conditional substitution,
+                # while unconditional $redirect stays higher at priority 2.
+                priority = 1
+            else:
+                priority = 2
+        elif conditional:
+            # Unlike $redirect, redirect-rule never blocks on its own; without a
+            # substitutable resource the rule is a no-op.
+            raise sc.Skip("conditional-redirect-unknown-resource")
         else:
             # Functional resources not present as files are still blocked; the
             # advanced scriptlet/surrogate engine supplies their page-side APIs.

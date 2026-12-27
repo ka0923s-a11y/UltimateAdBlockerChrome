@@ -358,6 +358,19 @@ async function syncAllowlistSessionRules(sites = null) {
         resourceTypes: ["main_frame", "sub_frame"],
       },
     }] : [];
+    // The session pool holds 5,000 entries independently of the dynamic pool
+    // (verified empirically). After the singleton allowlist rule, fill the rest
+    // with the next overflow slice that did not fit into dynamic rules. Blocks
+    // here cannot outrank curated exceptions because those carry priority 3-6.
+    const overflow = await loadOverflowRules();
+    const sessionBudget = 5000 - addRules.length;
+    const sessionOverflow = overflow.slice(30000, 30000 + sessionBudget - 1).map((rule, index) => ({
+      id: 200001 + index,
+      priority: rule.priority,
+      action: rule.action,
+      condition: rule.condition,
+    }));
+    addRules.push(...sessionOverflow);
     await chrome.declarativeNetRequest.updateSessionRules({
       removeRuleIds: existing.map((rule) => rule.id),
       addRules,
@@ -822,13 +835,22 @@ function syncVideoShieldContentScript(knownSites) {
 const OVERFLOW_RULE_ID_BASE = 100001;
 let overflowSyncPromise = null;
 
+
+let overflowRulesCache = null;
+function loadOverflowRules() {
+  if (!overflowRulesCache) {
+    overflowRulesCache = fetch(chrome.runtime.getURL("dnr/overflow.json"))
+      .then((response) => (response.ok ? response.json() : []))
+      .then((rules) => (Array.isArray(rules) ? rules : []))
+      .catch(() => []);
+  }
+  return overflowRulesCache;
+}
+
 async function syncOverflowDynamicRules() {
   if (!chrome.declarativeNetRequest?.updateDynamicRules) return false;
   try {
-    const response = await fetch(chrome.runtime.getURL("dnr/overflow.json"));
-    if (!response.ok) return false;
-    const overflow = await response.json();
-    if (!Array.isArray(overflow)) return false;
+    const overflow = (await loadOverflowRules()).slice(0, 30000);
     // Dynamic rules persist across restarts. Reinstall only when the overflow
     // generation changed, otherwise the startup cost is one storage read.
     const fingerprint = String(overflow.length) + ":" + String(overflow[0] ? JSON.stringify(overflow[0].condition).length : 0) + ":" + chrome.runtime.getManifest().version;

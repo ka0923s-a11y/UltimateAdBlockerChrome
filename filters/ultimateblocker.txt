@@ -1,0 +1,126 @@
+! UltimateBlocker's own filters, in Adblock Plus syntax. Compiled together with the downloaded lists.
+!
+! YouTube ad and ad-telemetry endpoints (same-origin, so EasyList's third-party rules miss them)
+||youtube.com/pagead/
+||youtube.com/api/stats/ads
+||youtube.com/get_midroll_
+||youtube.com/ptracking
+!
+! YouTube ad slots in the feed and around the player
+youtube.com##ytd-ad-slot-renderer
+youtube.com##ytd-in-feed-ad-layout-renderer
+youtube.com##ytd-banner-promo-renderer
+youtube.com##ytd-statement-banner-renderer
+youtube.com###masthead-ad
+youtube.com##ytd-promoted-sparkles-web-renderer
+youtube.com##ytd-player-legacy-desktop-watch-ads-renderer
+youtube.com##.ytd-merch-shelf-renderer
+youtube.com##ytm-promoted-sparkles-web-renderer
+youtube.com##ad-slot-renderer
+youtube.com##ytm-companion-ad-renderer
+youtube.com##ytm-companion-slot
+!
+! quickcore.fun: full-page casino branding network (seen on HDrezka mirrors, 2026-10-24).
+! Markup: body.has-brand > div#brnd…[position:fixed] > iframe#ibrnd… src=//s.quickcore.fun/iframeHS/…,
+! side columns div.brand-column-content.col-left-350x800. Not covered by EasyList / RU AdList.
+||quickcore.fun^
+##iframe[src*="quickcore.fun"]
+##div[id^="brnd"]:has(> iframe[id^="ibrnd"])
+##.brand-column-content
+##[class*="col-left-350x800"]
+##[class*="col-right-350x800"]
+!
+! Ad and analytics hosts that EasyList / EasyPrivacy / RU AdList don't cover (they target URL
+! patterns; these come from DNS-style lists). Found with tools/filters/match.py against
+! adblock.turtlecute.org, 2026-10-26. Deliberately NOT here: error reporting (Sentry, Bugsnag:
+! blocking them breaks sites) and phone-maker telemetry (web pages don't call it).
+! Rotating in-page video/banner ad delivery hosts observed in the wild
+||medialhot.shop^
+||medialhot.shop^$popup
+||pine-harbor.shop^
+||pine-harbor.shop^$popup
+||es344.com^
+||es344.com^$popup
+||juneworewyjyna.com^
+||juneworewyjyna.com^$popup
+||myavlive.com^
+||myavlive.com^$popup
+||creative.myavlive.com^
+||creative.myavlive.com^$popup
+||mavrtracktor.com^$popup
+||greentrafsa.com^$popup
+||bit.ly/3VNYsPK^
+||bit.ly/3VNYsPK^$popup
+||partwithner.com^
+||partwithner.com^$popup
+||pxltag.com^
+||uuidksinc.net^
+||thequizgo.com^
+||thequizgo.com^$popup
+||tsyndicate.com^
+||tsyndicate.com^$popup
+||mayzaent.com^$popup
+##iframe[src*="medialhot.shop"]
+##div:has(> iframe[src*="medialhot.shop"])
+##div:has(> div > iframe[src*="medialhot.shop"])
+##iframe[src*="pine-harbor.shop"]
+##div:has(> iframe[src*="pine-harbor.shop"])
+##div:has(> div > iframe[src*="pine-harbor.shop"])
+##iframe[src*="es344.com"]
+##div:has(> iframe[src*="es344.com"])
+##div:has(> div > iframe[src*="es344.com"])
+##iframe[src*="go.mayzaent.com"]
+##div:has(> iframe[src*="go.mayzaent.com"])
+##div:has(> div > iframe[src*="go.mayzaent.com"])
+##div:has(> script[src*="tsyndicate.com"])
+##div:has(> div > script[src*="tsyndicate.com"])
+##iframe[src*="creative.myavlive.com"]
+##div:has(> iframe[src*="creative.myavlive.com"])
+##div:has(> div > iframe[src*="creative.myavlive.com"])
+##iframe[src*="myavlive.com"]
+##div:has(> iframe[src*="myavlive.com"])
+##div:has(> div > iframe[src*="myavlive.com"])
+##iframe[src*="mavrtracktor.com"]
+##div:has(> iframe[src*="mavrtracktor.com"])
+##div:has(> div > iframe[src*="mavrtracktor.com"])
+##iframe[src*="greentrafsa.com"]
+##div:has(> iframe[src*="greentrafsa.com"])
+##div:has(> div > iframe[src*="greentrafsa.com"])
+##img[src*="partwithner.com"]
+##a:has(> img[src*="partwithner.com"])
+##div:has(> a > img[src*="partwithner.com"])
+! Neutralize a generic rotating-popunder frequency marker before first-party
+! popup scripts read it. The key is too specific to affect normal site state.
+#%#//scriptlet('set-session-storage-item', '_x_popped', 'emptyObj')
+!
+! Ad networks
+||doubleclick.net^$third-party
+||afs.googlesyndication.com^
+||media.net^$third-party
+||adcolony.com^$third-party
+||unityads.unity3d.com^
+||ads.yahoo.com^
+||partnerads.ysm.yahoo.com^
+||gemini.yahoo.com^$third-party
+||adtech.yahooinc.com^
+||offerwall.yandex.net^
+||adfstat.yandex.ru^
+! Analytics
+||analytics.s3.amazonaws.com^
+||analyticsengine.s3.amazonaws.com^
+||click.googleanalytics.com^
+||analytics.query.yahoo.com^
+||udcm.yahoo.com^
+||log.fc.yahoo.com^
+||metrika.yandex.ru^$third-party
+||appmetrica.yandex.ru^$third-party
+! Ad and tracking subdomains of social networks (not the networks themselves)
+||an.facebook.com^
+||ads.tiktok.com^
+||ads-api.tiktok.com^
+||ads-sg.tiktok.com^
+||business-api.tiktok.com^$third-party
+||log.byteoversea.com^
+||ads-api.twitter.com^
+||ads.pinterest.com^
+||ads.youtube.com^

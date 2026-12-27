@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+_metadata/
+filters/cache/
+*.zip
+*.crx
+*.pem
+.DS_Store
+
+filters/.privacy-exclusions

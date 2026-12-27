@@ -1,0 +1,1000 @@
+#!/usr/bin/env python3
+"""Build UltimateBlocker Chrome static DNR rulesets and cosmetic payload.
+
+The compiler intentionally uses the filter syntax directly instead of converting
+through Safari's rule format. Chrome's declarativeNetRequest urlFilter syntax is
+close to ABP/uBO syntax, so most high-quality network rules can be represented
+without regex loss. Unsupported expressive rules remain covered by the MAIN-world
+advanced engine where possible.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import re
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import safari_compile as sc  # noqa: E402
+
+# This is a desktop Chromium target. The shared Safari compiler's preprocessing
+# helper is reused, but its target flags must not be the iOS Safari ones.
+sc.UBO_ENVIRONMENT.update({
+    "cap_html_filtering": True,
+    "ext_ubol": False,
+    "env_mobile": False,
+    "env_safari": False,
+    "env_firefox": False,
+    "env_chromium": True,
+})
+
+DNR_TYPE_MAP = {
+    "script": "script",
+    "image": "image",
+    "stylesheet": "stylesheet",
+    "css": "stylesheet",
+    "font": "font",
+    "media": "media",
+    "xmlhttprequest": "xmlhttprequest",
+    "xhr": "xmlhttprequest",
+    "fetch": "xmlhttprequest",
+    "ping": "ping",
+    "beacon": "ping",
+    "websocket": "websocket",
+    "other": "other",
+    "object": "object",
+    "object_subrequest": "object",
+    "subdocument": "sub_frame",
+    "frame": "sub_frame",
+    "document": "main_frame",
+    "doc": "main_frame",
+}
+
+ALL_DNR_TYPES = [
+    "main_frame", "sub_frame", "stylesheet", "script", "image", "font", "object",
+    "xmlhttprequest", "ping", "csp_report", "media", "websocket", "webtransport", "webbundle", "other",
+]
+
+# High-value hand-maintained and Chromium-oriented lists are compiled first.
+# DNS-style lists are still included, but their bulk must not crowd out curated
+# network rules when Chrome's global static-rule budget is reached.
+SOURCE_PRIORITY = [
+    "ultimateblocker.txt",
+    "uassets-quick-fixes.txt",
+    "uassets-experimental.txt",
+    "uassets-resource-abuse.txt",
+    "uassets-unbreak.txt",
+    "uassets-privacy.txt",
+    "uassets-badware.txt",
+    "uassets-filters.txt",
+    "uassets-filters-2026.txt",
+    "uassets-filters-2025.txt",
+    "uassets-filters-2024.txt",
+    "uassets-filters-2023.txt",
+    "uassets-filters-2022.txt",
+    "uassets-filters-2021.txt",
+    "uassets-filters-2020.txt",
+    "uassets-filters-general.txt",
+    "uassets-filters-mobile.txt",
+    "uassets-legacy.txt",
+    "uassets-annoyances.txt",
+    "uassets-annoyances-cookies.txt",
+    "uassets-annoyances-others.txt",
+    "phishing-filter.txt",
+    "adguard-base.txt",
+    "adguard-tracking.txt",
+    "adguard-url-tracking.txt",
+    "adguard-japanese.txt",
+    "adguard-mobile.txt",
+    "adguard-annoyances.txt",
+    "adguard-social.txt",
+    "easylist.txt",
+    "easyprivacy.txt",
+    "advblock.txt",
+    "fanboy-annoyance.txt",
+    "easylist-cookie.txt",
+    "oisd-small.txt",
+    "hagezi-light.txt",
+]
+
+RESOURCE_ALIASES = {
+    "noop.js": "noop.js", "noopjs": "noop.js",
+    "noop.txt": "noop.txt", "nooptext": "noop.txt",
+    "noop.json": "noop.json", "noopjson": "noop.json",
+    "noop.css": "noop.css",
+    "noop.html": "noop.html", "noopframe": "noop.html",
+    "empty": "noop.txt", "none": "noop.txt",
+    "1x1.gif": "1x1.gif", "1x1-transparent.gif": "1x1.gif",
+    "2x2.png": "2x2.png", "32x32.png": "32x32.png", "3x2.png": "3x2.png",
+    "blank.mp4": "noop-1s.mp4", "abp-resource:blank-mp4": "noop-1s.mp4",
+    "noop-1s.mp4": "noop-1s.mp4", "noopmp4-1s": "noop-1s.mp4", "noopmp4": "noop-1s.mp4",
+    "noop-0.1s.mp3": "noop-0.1s.mp3", "noopmp3-0.1s": "noop-0.1s.mp3",
+    "noop-0.5s.mp3": "noop-0.5s.mp3", "noopmp3-0.5s": "noop-0.5s.mp3",
+    "noopvast-2.0": "noop-vast2.xml", "noop-vast-2.0": "noop-vast2.xml", "noop-vast2.xml": "noop-vast2.xml",
+    "noopvast-3.0": "noop-vast3.xml", "noop-vast-3.0": "noop-vast3.xml", "noop-vast3.xml": "noop-vast3.xml",
+    "noop-vast-4.0": "noop-vast4.xml", "noop-vast4.xml": "noop-vast4.xml",
+    "noopvmap-1.0": "noop-vmap1.xml", "noop-vmap.xml": "noop-vmap1.xml", "noop-vmap1.xml": "noop-vmap1.xml",
+    "google-ima.js": "google-ima.js", "google-ima3": "google-ima.js",
+    "google-ima3-dai": "google-ima-dai.js", "google-ima-dai.js": "google-ima-dai.js",
+    "googlesyndication_adsbygoogle.js": "googlesyndication_adsbygoogle.js",
+    "googletagservices_gpt.js": "googletagservices_gpt.js",
+    "googletagservices.com/gpt.js": "googletagservices_gpt.js",
+    "freewheel-admanager": "noop.js", "freewheel-admanager.js": "noop.js",
+    "googletagmanager_gtm.js": "googletagmanager_gtm.js", "googletagmanager.com/gtm.js": "googletagmanager_gtm.js",
+    "google-analytics_analytics.js": "google-analytics_analytics.js",
+    "google-analytics.com/analytics.js": "google-analytics_analytics.js",
+    "google-analytics_ga.js": "google-analytics_ga.js", "google-analytics.com/ga.js": "google-analytics_ga.js",
+    "google-analytics_cx_api.js": "google-analytics_cx_api.js", "google-analytics.com/cx/api.js": "google-analytics_cx_api.js",
+    "amazon_apstag.js": "amazon_apstag.js", "amazon_ads.js": "amazon_ads.js",
+    "amazon-adsystem.com/aax2/amzn_ads.js": "amazon_ads.js",
+    "scorecardresearch_beacon.js": "scorecardresearch_beacon.js",
+    "scorecardresearch.com/beacon.js": "scorecardresearch_beacon.js",
+    "sensors-analytics.js": "sensors-analytics.js",
+    "adthrive_abd.js": "adthrive_abd.js",
+    "nitropay_ads.js": "nitropay_ads.js",
+    "freestar_pubfig.js": "freestar_pubfig.js",
+    "outbrain-widget.js": "outbrain-widget.js", "widgets.outbrain.com/outbrain.js": "outbrain-widget.js",
+    "hd-main.js": "hd-main.js",
+    "fuckadblock.js-3.2.0": "nofab.js",
+    "fingerprint2.js": "fingerprint2.js", "fingerprint3.js": "fingerprint3.js",
+    "chartbeat.js": "chartbeat.js", "optimizely.js": "optimizely.js",
+    "popads.net.js": "popads.js", "popads.js": "popads.js", "popads-dummy.js": "popads-dummy.js",
+    "prebid": "prebid-ads.js", "prebid-ads.js": "prebid-ads.js",
+    "nobab2.js": "nobab2.js",
+    "doubleclick_instream_ad_status.js": "doubleclick_instream_ad_status.js",
+}
+
+IGNORED_OPTIONS = {
+    "app", "approx", "badfilter", "cookie", "cmp", "ehide", "empty", "ghide",
+    "genericblock", "generichide", "elemhide", "inline-script", "jsinject",
+    "network", "other", "popunder", "product", "probe", "redirector", "remove",
+    "shide", "specifichide", "xhr", "_",
+}
+UNSUPPORTED_MODIFIERS = {
+    "csp", "header", "permissions", "replace", "uritransform", "urlskip", "webrtc", "xattr",
+}
+
+
+def ordered_sources(config: dict) -> list[str]:
+    names = list(config.get("lists", {}))
+    prioritized = [name for name in SOURCE_PRIORITY if name in names]
+    return prioritized + [name for name in names if name not in prioritized]
+
+
+def load_filter_texts(config: dict) -> list[tuple[str, str]]:
+    cache = ROOT / "filters/cache"
+    ordered = ordered_sources(config)
+    loaded: list[tuple[str, str]] = []
+    for name in ordered:
+        path = cache / name
+        if not path.exists():
+            path = ROOT / "filters" / name
+        if not path.exists():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        text = sc.apply_privacy_exclusions(text)
+        text = sc.select_environment_lines(text)
+        loaded.append((name, text))
+    filtered = sc.apply_badfilters([text for _, text in loaded])
+    return list(zip([name for name, _ in loaded], filtered))
+
+
+def ascii_domain(domain: str) -> str | None:
+    domain = domain.strip().lower().rstrip(".")
+    if not domain or domain == "*":
+        return None
+    try:
+        domain = domain.encode("idna").decode("ascii")
+    except UnicodeError:
+        return None
+    if not re.fullmatch(r"[a-z0-9.-]+", domain) or domain.startswith((".", "-")) or domain.endswith((".", "-")):
+        return None
+    return domain
+
+
+def split_domain_option(value: str) -> tuple[list[str], list[str]] | None:
+    positive: list[str] = []
+    negative: list[str] = []
+    for raw in value.split("|"):
+        raw = raw.strip()
+        if not raw:
+            continue
+        excluded = raw.startswith("~")
+        domain = raw[1:] if excluded else raw
+        if domain == "*":
+            continue
+        # DNR initiator domains cannot express regex domains, paths, IP literals,
+        # or entity wildcards. Skipping is safer than silently broadening scope.
+        if "/" in domain or "*" in domain or domain.startswith("["):
+            return None
+        normalized = ascii_domain(domain)
+        if not normalized:
+            return None
+        (negative if excluded else positive).append(normalized)
+    return sorted(set(positive)), sorted(set(negative))
+
+
+def re2_unsupported(regex: str) -> bool:
+    """Conservative check for constructs Chrome's RE2-backed regexFilter rejects."""
+    if re.search(r"\\[1-9]", regex):
+        return True
+    if re.search(r"\(\?(?:=|!|<=|<!|>|#|\||\()", regex):
+        return True
+    # RE2 expands bounded repetitions while compiling the small regex program
+    # cache used by DNR. Very large upper bounds can deadlock extension
+    # installation even though the expression is syntactically valid.
+    for lower, upper in re.findall(r"\{(\d+)(?:,(\d+))?\}", regex):
+        if upper and int(upper) > 256:
+            return True
+        if not upper and int(lower) > 256:
+            return True
+    return False
+
+
+def redirect_extension_path(resource: str) -> str | None:
+    normalized = sc.normalize_redirect_resource(resource)
+    filename = RESOURCE_ALIASES.get(normalized, RESOURCE_ALIASES.get(normalized.lower()))
+    if not filename and (ROOT / "resources" / normalized).is_file():
+        filename = normalized
+    return "/resources/" + filename if filename else None
+
+
+def parse_dnr_options(text: str) -> dict:
+    out = {
+        "types": set(), "not_types": set(), "domains": [], "excluded_domains": [],
+        "domain_type": None, "case": False, "important": False, "document": False,
+        "popup": False, "redirect": None, "redirect_option": None,
+        "request_domains": [], "excluded_request_domains": [],
+        "request_methods": [], "excluded_request_methods": [],
+        "removeparam": None, "removeparam_bare": False,
+    }
+    for raw in sc.split_modifier_options(text):
+        if not raw:
+            continue
+        lower = raw.strip().lower()
+        neg = lower.startswith("~")
+        name = lower[1:] if neg else lower
+        base = name.split("=", 1)[0]
+        if not name or set(name) == {"_"}:
+            continue
+        if base in UNSUPPORTED_MODIFIERS or base in {"strict1p", "strict-first-party", "strict3p", "strict-third-party"}:
+            raise sc.Skip("option:" + base)
+        if name in ("third-party", "3p"):
+            out["domain_type"] = "firstParty" if neg else "thirdParty"
+        elif name in ("first-party", "1p"):
+            out["domain_type"] = "thirdParty" if neg else "firstParty"
+        elif name.startswith(("domain=", "from=")):
+            value = raw.split("=", 1)[1]
+            parsed = split_domain_option(value)
+            if parsed is None:
+                raise sc.Skip("unsupported-domain-option")
+            positive, negative = parsed
+            out["domains"].extend(positive)
+            out["excluded_domains"].extend(negative)
+        elif name.startswith("to="):
+            parsed = split_domain_option(raw.split("=", 1)[1])
+            if parsed is None:
+                raise sc.Skip("unsupported-to-option")
+            positive, negative = parsed
+            out["request_domains"].extend(positive)
+            out["excluded_request_domains"].extend(negative)
+        elif name.startswith("denyallow="):
+            parsed = split_domain_option(raw.split("=", 1)[1])
+            if parsed is None or parsed[1]:
+                raise sc.Skip("unsupported-denyallow-option")
+            out["excluded_request_domains"].extend(parsed[0])
+        elif name.startswith("method="):
+            valid_methods = {"connect", "delete", "get", "head", "options", "patch", "post", "put", "other"}
+            methods = []
+            excluded_methods = []
+            for item in raw.split("=", 1)[1].split("|"):
+                method = item.strip().lower()
+                excluded = method.startswith("~")
+                if excluded:
+                    method = method[1:]
+                if method not in valid_methods:
+                    raise sc.Skip("unsupported-method-option")
+                (excluded_methods if excluded else methods).append(method)
+            (out["excluded_request_methods"] if neg else out["request_methods"]).extend(methods)
+            out["excluded_request_methods"].extend(excluded_methods)
+        elif name == "removeparam":
+            out["removeparam_bare"] = True
+        elif name.startswith("removeparam="):
+            value = raw.split("=", 1)[1].strip()
+            if not re.fullmatch(r"[A-Za-z0-9_%-]{1,80}", value):
+                raise sc.Skip("complex-removeparam")
+            out["removeparam"] = value
+        elif name in DNR_TYPE_MAP and name not in ("document", "doc"):
+            (out["not_types"] if neg else out["types"]).add(DNR_TYPE_MAP[name])
+        elif name in ("document", "doc"):
+            if neg:
+                out["not_types"].add("main_frame")
+            else:
+                out["document"] = True
+                out["types"].add("main_frame")
+        elif name in ("popup", "popunder"):
+            if neg:
+                # DNR has no popup resource type; the negative constraint is
+                # already satisfied for ordinary network requests.
+                continue
+            out["popup"] = True
+        elif lower == "match-case":
+            out["case"] = True
+        elif lower == "important":
+            out["important"] = True
+        elif name.startswith(("redirect=", "redirect-rule=", "rewrite=")):
+            out["redirect"] = sc.normalize_redirect_resource(raw.split("=", 1)[1])
+            out["redirect_option"] = name.split("=", 1)[0]
+        elif name == "all":
+            out["types"].update(ALL_DNR_TYPES)
+        elif name in IGNORED_OPTIONS:
+            # Cosmetic/configuration modifiers are handled by the runtime layers
+            # or are meaningless for DNR, but resource-type names must be parsed
+            # before reaching this compatibility ignore list.
+            continue
+        else:
+            raise sc.Skip("option:" + base)
+    out["domains"] = sorted(set(out["domains"]))
+    out["excluded_domains"] = sorted(set(out["excluded_domains"]))
+    out["request_domains"] = sorted(set(out["request_domains"]))
+    out["excluded_request_domains"] = sorted(set(out["excluded_request_domains"]))
+    out["request_methods"] = sorted(set(out["request_methods"]))
+    out["excluded_request_methods"] = sorted(set(out["excluded_request_methods"]))
+    if out["request_methods"]:
+        # Chrome allows only one side of the method condition. Positive methods
+        # are already stricter than any exclusions accompanying them.
+        out["excluded_request_methods"] = []
+    return out
+
+
+def valid_url_filter_pattern(pattern: str) -> bool:
+    # Chrome accepts wildcards in urls, but a domain anchor must still start
+    # with a real hostname label. Rules such as ||*ad.example^ are rejected
+    # by the extension installer rather than merely ignored.
+    return not pattern.startswith(("||*", "||.", "||/"))
+
+
+def normalize_url_pattern(pattern: str) -> str:
+    if not pattern or pattern in ("*", "||", "|"):
+        raise sc.Skip("too-generic")
+    if not valid_url_filter_pattern(pattern):
+        raise sc.Skip("invalid-url-filter")
+    if not pattern.isascii():
+        # IDNA-encode simple host patterns. Arbitrary Unicode paths/regexes are
+        # skipped because DNR domains/filters are ASCII-oriented.
+        m = re.match(r"^\|\|([^/^*|]+)(.*)$", pattern)
+        if not m:
+            raise sc.Skip("non-ascii")
+        host = ascii_domain(m.group(1))
+        if not host:
+            raise sc.Skip("non-ascii")
+        pattern = "||" + host + m.group(2)
+    if not pattern.isascii():
+        raise sc.Skip("non-ascii")
+    return pattern
+
+
+def network_rule_to_dnr(line: str, source: str) -> dict | None:
+    allow = line.startswith("@@")
+    effective = line[2:] if allow else line
+    pattern_text, options_text = sc.split_raw_options(effective)
+    opts = parse_dnr_options(options_text)
+
+    if opts["popup"] and not opts["types"] - {"main_frame"} and not opts["not_types"]:
+        # Chrome DNR cannot evaluate popup rules in the opener. The MAIN-world
+        # video/popup shield implements these without losing nested redirect or
+        # exception semantics, so a static approximation would only cause breakage.
+        raise sc.Skip("popup-runtime-only")
+    if opts["redirect_option"] == "redirect-rule":
+        raise sc.Skip("conditional-redirect-rule")
+
+    pattern_text = pattern_text.strip()
+    condition: dict = {}
+    regex_rule = len(pattern_text) > 2 and pattern_text.startswith("/") and pattern_text.endswith("/")
+    if regex_rule:
+        regex = pattern_text[1:-1]
+        if not regex or len(regex) > 1800 or re2_unsupported(regex):
+            raise sc.Skip("regex")
+        condition["regexFilter"] = regex
+    else:
+        if not pattern_text and (opts["removeparam"] or opts["removeparam_bare"]):
+            # A filter consisting only of $removeparam is intentionally global.
+            # Chrome rejects an empty urlFilter, while '*' is the equivalent
+            # match-all pattern.
+            condition["urlFilter"] = "*"
+        else:
+            condition["urlFilter"] = normalize_url_pattern(pattern_text)
+
+    if opts["case"]:
+        condition["isUrlFilterCaseSensitive"] = True
+    if opts["domain_type"]:
+        condition["domainType"] = opts["domain_type"]
+    if opts["domains"]:
+        condition["initiatorDomains"] = opts["domains"]
+    if opts["excluded_domains"]:
+        condition["excludedInitiatorDomains"] = opts["excluded_domains"]
+    if opts["request_domains"]:
+        condition["requestDomains"] = opts["request_domains"]
+    if opts["excluded_request_domains"]:
+        condition["excludedRequestDomains"] = opts["excluded_request_domains"]
+    if opts["request_methods"]:
+        condition["requestMethods"] = opts["request_methods"]
+    if opts["excluded_request_methods"]:
+        condition["excludedRequestMethods"] = opts["excluded_request_methods"]
+
+    positive_types = set(opts["types"])
+    negative_types = set(opts["not_types"])
+    if (opts["removeparam"] or opts["removeparam_bare"]) and not positive_types and not negative_types:
+        # Unlike ordinary block rules, query stripping must also run for the
+        # top-level navigation that carries click-tracking parameters.
+        positive_types.update(ALL_DNR_TYPES)
+    if positive_types and negative_types:
+        positive_types -= negative_types
+        negative_types = set()
+    if positive_types:
+        condition["resourceTypes"] = sorted(positive_types)
+    elif negative_types:
+        condition["excludedResourceTypes"] = sorted(negative_types)
+    # When no type condition is present, Chrome's own default already excludes
+    # main_frame. This matches ordinary network-filter semantics and avoids
+    # turning every typeless ad/tracker host rule into a top-level navigation block.
+
+    if allow and (opts["removeparam"] or opts["removeparam_bare"]):
+        # A removeparam exception must not become a broad network allow rule.
+        # The runtime removeparam engine applies these exceptions exactly.
+        raise sc.Skip("removeparam-exception-runtime")
+    if opts["redirect"] and (opts["removeparam"] or opts["removeparam_bare"]):
+        raise sc.Skip("conflicting-redirect-removeparam")
+
+    important = opts["important"]
+    if allow and opts["document"]:
+        frame_only = not positive_types or positive_types <= {"main_frame", "sub_frame"}
+        if frame_only:
+            action = {"type": "allowAllRequests"}
+            priority = 6
+        else:
+            # Chrome requires allowAllRequests rules to be frame-only. Mixed
+            # document+subresource exceptions cannot be represented in one rule;
+            # keep the explicit exception instead of emitting an invalid ruleset.
+            action = {"type": "allow"}
+            priority = 5 if important else 3
+    elif allow:
+        action = {"type": "allow"}
+        priority = 5 if important else 3
+    elif opts["removeparam"] or opts["removeparam_bare"]:
+        if opts["removeparam_bare"]:
+            transform = {"query": ""}
+        else:
+            transform = {"queryTransform": {"removeParams": [opts["removeparam"]]}}
+        action = {"type": "redirect", "redirect": {"transform": transform}}
+        priority = 2
+    elif opts["redirect"]:
+        path = redirect_extension_path(opts["redirect"])
+        if path:
+            action = {"type": "redirect", "redirect": {"extensionPath": path}}
+            priority = 2
+        else:
+            # Functional resources not present as files are still blocked; the
+            # advanced scriptlet/surrogate engine supplies their page-side APIs.
+            action = {"type": "block"}
+            priority = 4 if important else 1
+    else:
+        action = {"type": "block"}
+        priority = 4 if important else 1
+
+    return {
+        "priority": priority,
+        "action": action,
+        "condition": condition,
+        "_regex": regex_rule,
+        "_source": source,
+        "_important": important,
+    }
+
+
+def iter_network_rules(texts: list[tuple[str, str]]) -> tuple[list[dict], Counter, list[dict]]:
+    rules: list[dict] = []
+    skipped: Counter = Counter()
+    removeparam_exceptions: list[dict] = []
+    seen: set[str] = set()
+    for source, text in texts:
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line or line.startswith("!") or line.startswith("["):
+                continue
+            try:
+                line = sc.normalize_css_injection(line)
+                line = sc.normalize_extended_cosmetic(line)
+                if sc.UNSUPPORTED_COSMETIC.search(line) or sc.COSMETIC.match(line) or sc.HIDE_OFF.match(line):
+                    continue
+                # Chrome DNR supports denyallow directly as
+                # excludedRequestDomains. Safari-oriented expansion into broad
+                # allow rules would incorrectly exempt those targets from every
+                # unrelated block rule, so do not use it here.
+                for candidate in [line]:
+                    effective = candidate[2:] if candidate.startswith("@@") else candidate
+                    pattern, _ = sc.split_raw_options(effective)
+                    if sc.PLAIN_HOST.match(effective):
+                        candidate = ("@@" if candidate.startswith("@@") else "") + "||" + effective + "^"
+                    exception = collect_removeparam_exception(candidate)
+                    if exception is not None:
+                        removeparam_exceptions.append(exception)
+                    rule = network_rule_to_dnr(candidate, source)
+                    if rule is None:
+                        continue
+                    key = json.dumps({"a": rule["action"], "c": rule["condition"]}, sort_keys=True, separators=(",", ":"))
+                    if key in seen:
+                        skipped["duplicate"] += 1
+                        continue
+                    seen.add(key)
+                    rules.append(rule)
+            except sc.Skip as error:
+                skipped[str(error)] += 1
+            except Exception as error:
+                skipped["parse-error:" + type(error).__name__] += 1
+    return rules, skipped, removeparam_exceptions
+
+
+
+
+def extract_simple_host_pattern(pattern: str) -> str | None:
+    match = re.match(r"^\|\|([^/^|]+)", pattern)
+    if not match or "*" in match.group(1):
+        return None
+    return ascii_domain(match.group(1))
+
+
+def collect_removeparam_exception(line: str) -> dict | None:
+    """Extract the DNR-expressible part of a @@$removeparam exception."""
+    if not line.startswith("@@") or "removeparam" not in line.lower():
+        return None
+    effective = line[2:]
+    pattern, options_text = sc.split_raw_options(effective)
+    if not options_text:
+        return None
+    exact = None
+    regex = None
+    bare = False
+    initiators = set()
+    unsupported = False
+    for raw in sc.split_modifier_options(options_text):
+        lower = raw.strip().lower()
+        name = lower[1:] if lower.startswith("~") else lower
+        if name == "removeparam":
+            bare = True
+        elif name.startswith("removeparam="):
+            value = raw.split("=", 1)[1].strip()
+            if re.fullmatch(r"[A-Za-z0-9_%-]{1,80}", value):
+                exact = value
+            elif value.startswith("/") and value.endswith("/"):
+                regex = value[1:-1]
+            else:
+                unsupported = True
+        elif name.startswith(("domain=", "from=")):
+            parsed = split_domain_option(raw.split("=", 1)[1])
+            if parsed is None or parsed[1]:
+                unsupported = True
+            else:
+                initiators.update(parsed[0])
+    if unsupported or not (bare or exact or regex):
+        return None
+    target = extract_simple_host_pattern(pattern)
+    # A path-only or regex-only exception cannot be widened safely to every
+    # URL. Host/domain-scoped exceptions and explicitly global exceptions are
+    # the useful DNR-expressible subset.
+    if not target and not initiators and pattern:
+        return None
+    return {"target": target, "initiators": sorted(initiators), "param": exact, "regex": regex, "bare": bare}
+
+
+def removeparam_exception_matches(entry: dict, param: str) -> bool:
+    if entry.get("bare"):
+        return True
+    if entry.get("param") and entry["param"].lower() == param.lower():
+        return True
+    regex = entry.get("regex")
+    if regex:
+        try:
+            return re.search(regex, param, flags=re.IGNORECASE) is not None
+        except re.error:
+            return False
+    return False
+
+
+def positive_simple_host(condition: dict) -> str | None:
+    url_filter = condition.get("urlFilter", "")
+    return extract_simple_host_pattern(url_filter)
+
+
+def apply_removeparam_exceptions(rules: list[dict], exceptions: list[dict]) -> list[dict]:
+    if not exceptions:
+        return rules
+    out = []
+    for rule in rules:
+        transform = rule.get("action", {}).get("redirect", {}).get("transform", {})
+        params = transform.get("queryTransform", {}).get("removeParams")
+        bare = transform.get("query") == ""
+        param = params[0] if isinstance(params, list) and len(params) == 1 else None
+        if not bare and not param:
+            out.append(rule)
+            continue
+        target_exclusions = set()
+        initiator_exclusions = set()
+        global_exception = False
+        for entry in exceptions:
+            if bare or removeparam_exception_matches(entry, param):
+                if entry.get("target"):
+                    target_exclusions.add(entry["target"])
+                if entry.get("initiators"):
+                    initiator_exclusions.update(entry["initiators"])
+                if not entry.get("target") and not entry.get("initiators"):
+                    global_exception = True
+        if global_exception:
+            # This is an explicit upstream disablement of the removal itself.
+            continue
+        if not target_exclusions and not initiator_exclusions:
+            out.append(rule)
+            continue
+        rule = json.loads(json.dumps(rule))
+        condition = rule.setdefault("condition", {})
+        host = positive_simple_host(condition)
+        if host and any(host == excluded or host.endswith("." + excluded) for excluded in target_exclusions):
+            continue
+        existing_target = set(condition.get("excludedRequestDomains", []))
+        condition["excludedRequestDomains"] = sorted(existing_target | target_exclusions)
+        existing_initiator = set(condition.get("excludedInitiatorDomains", []))
+        condition["excludedInitiatorDomains"] = sorted(existing_initiator | initiator_exclusions)
+        included = set(condition.get("initiatorDomains", []))
+        if included:
+            included -= initiator_exclusions
+            if not included:
+                continue
+            condition["initiatorDomains"] = sorted(included)
+        out.append(rule)
+    return out
+
+
+
+def synthesize_global_removeparam_rules(rules: list[dict]) -> list[dict]:
+    """Make cumulative global query stripping survive per-parameter exceptions.
+
+    DNR runs only one redirect/transform action per request. Exact parameters
+    with different exception sets therefore cannot simply be merged. Instead,
+    use a high-priority rule for the normal case and narrowly scoped override
+    rules for each exception target/initiator. This preserves the important
+    failure-avoidance semantics of upstream exceptions while still stripping
+    all non-exempt parameters cumulatively.
+    """
+    global_indexes = []
+    entries = {}
+    for index, rule in enumerate(rules):
+        transform = rule.get("action", {}).get("redirect", {}).get("transform", {})
+        params = transform.get("queryTransform", {}).get("removeParams")
+        condition = rule.get("condition", {})
+        if not (isinstance(params, list) and len(params) == 1):
+            continue
+        if condition.get("urlFilter") != "*" or condition.get("requestDomains") or condition.get("initiatorDomains") or condition.get("regexFilter"):
+            continue
+        param = params[0]
+        global_indexes.append(index)
+        entries[param] = {
+            "targets": set(condition.get("excludedRequestDomains", [])),
+            "initiators": set(condition.get("excludedInitiatorDomains", [])),
+        }
+    if len(entries) < 2:
+        return rules
+
+    params = sorted(entries)
+    target_union = sorted({domain for entry in entries.values() for domain in entry["targets"]})
+    initiator_union = sorted({domain for entry in entries.values() for domain in entry["initiators"]})
+    template = json.loads(json.dumps(rules[global_indexes[0]]))
+
+    def make_rule(remove_params, priority, extra_condition):
+        rule = json.loads(json.dumps(template))
+        rule["priority"] = priority
+        rule["action"]["redirect"]["transform"]["queryTransform"]["removeParams"] = sorted(remove_params)
+        condition = rule.setdefault("condition", {})
+        condition.pop("excludedRequestDomains", None)
+        condition.pop("excludedInitiatorDomains", None)
+        for key, value in extra_condition.items():
+            if value:
+                condition[key] = sorted(value) if isinstance(value, set) else value
+        return rule
+
+    synthesized = []
+    base_extra = {
+        "excludedRequestDomains": target_union,
+        "excludedInitiatorDomains": initiator_union,
+    }
+    synthesized.append(make_rule(params, 10, base_extra))
+
+    target_exemptions: dict[str, set[str]] = {}
+    initiator_exemptions: dict[str, set[str]] = {}
+    for param, entry in entries.items():
+        for domain in entry["targets"]:
+            target_exemptions.setdefault(domain, set()).add(param)
+        for domain in entry["initiators"]:
+            initiator_exemptions.setdefault(domain, set()).add(param)
+
+    for domain, exempt in sorted(target_exemptions.items()):
+        active = set(params) - exempt
+        if active:
+            synthesized.append(make_rule(active, 11, {
+                "requestDomains": {domain},
+                # Prefer under-cleaning to breaking a site when target and
+                # initiator exceptions overlap; DNR cannot express their full
+                # set algebra in one action.
+                "excludedInitiatorDomains": initiator_union,
+            }))
+    for domain, exempt in sorted(initiator_exemptions.items()):
+        active = set(params) - exempt
+        if active:
+            synthesized.append(make_rule(active, 11, {
+                "initiatorDomains": {domain},
+                "excludedRequestDomains": target_union,
+            }))
+
+    drop = set(global_indexes)
+    return [rule for index, rule in enumerate(rules) if index not in drop] + synthesized
+
+
+def merge_removeparam_rules(rules: list[dict]) -> list[dict]:
+    """Merge exact removeparam rules that share one network condition.
+
+    DNR selects at most one matching action per request for an extension. One
+    rule per tracking parameter therefore means only the first parameter rule
+    runs. Combining their removeParams arrays preserves filter semantics and is
+    essential for top-level click-tracking cleanup.
+    """
+    groups: dict[tuple, list[int]] = {}
+    bare_keys = set()
+
+    def removeparam_key(rule: dict) -> tuple | None:
+        transform = rule.get("action", {}).get("redirect", {}).get("transform", {})
+        condition_key = json.dumps(rule.get("condition", {}), sort_keys=True, separators=(",", ":"))
+        key = (condition_key, rule.get("priority", 1))
+        if transform.get("query") == "":
+            bare_keys.add(key)
+            return None
+        params = transform.get("queryTransform", {}).get("removeParams")
+        if isinstance(params, list) and len(params) == 1:
+            return key
+        return None
+
+    for index, rule in enumerate(rules):
+        key = removeparam_key(rule)
+        if key is not None:
+            groups.setdefault(key, []).append(index)
+    if not groups:
+        return rules
+
+    out = []
+    emitted = set()
+    for index, rule in enumerate(rules):
+        key = removeparam_key(rule)
+        if key is None:
+            out.append(rule)
+            continue
+        if key in bare_keys or key in emitted:
+            continue
+        indexes = groups[key]
+        params = sorted({
+            rules[item]["action"]["redirect"]["transform"]["queryTransform"]["removeParams"][0]
+            for item in indexes
+        })
+        merged = json.loads(json.dumps(rule))
+        merged["action"]["redirect"]["transform"]["queryTransform"]["removeParams"] = params
+        out.append(merged)
+        emitted.add(key)
+    return out
+
+
+def trim_to_budget(rules: list[dict], budget: int = 300_000, regex_budget: int = 1000) -> tuple[list[dict], Counter]:
+    stats: Counter = Counter()
+    # Exceptions and redirects are small compared with host blocks but determine
+    # whether sites keep working. Reserve them before spending the budget on bulk blocks.
+    def rank(rule: dict) -> int:
+        action = rule["action"]["type"]
+        if action == "allowAllRequests":
+            return 0
+        if action == "allow":
+            return 1
+        if rule.get("_important"):
+            return 2
+        if action == "redirect":
+            return 3
+        return 4
+
+    ordered = sorted(enumerate(rules), key=lambda item: (rank(item[1]), item[0]))
+    selected: list[dict] = []
+    regex_count = 0
+    for _, rule in ordered:
+        if len(selected) >= budget:
+            stats["budget-dropped"] += 1
+            continue
+        if rule.get("_regex"):
+            if regex_count >= regex_budget:
+                stats["regex-budget-dropped"] += 1
+                continue
+            regex_count += 1
+        selected.append(rule)
+    # Restore priority-source order inside the output for deterministic chunking.
+    position = {id(rule): index for index, rule in enumerate(rules)}
+    selected.sort(key=lambda rule: position[id(rule)])
+    stats["regex-rules"] = regex_count
+    stats["selected"] = len(selected)
+    return selected, stats
+
+
+def write_dnr_rulesets(rules: list[dict]) -> dict:
+    dnr_dir = ROOT / "dnr"
+    for old in dnr_dir.glob("ruleset_*.json"):
+        old.unlink()
+    per_file = 6000
+    chunks = [rules[index:index + per_file] for index in range(0, len(rules), per_file)]
+    if len(chunks) > 50:
+        raise RuntimeError(f"{len(chunks)} rulesets exceed Chrome's enabled static ruleset cap")
+    resources = []
+    next_id = 1
+    total_bytes = 0
+    for index, chunk in enumerate(chunks, 1):
+        output = []
+        for rule in chunk:
+            clean = {key: value for key, value in rule.items() if not key.startswith("_")}
+            clean["id"] = next_id
+            next_id += 1
+            # Put id first in a stable, compact representation.
+            clean = {"id": clean["id"], "priority": clean["priority"], "action": clean["action"], "condition": clean["condition"]}
+            output.append(clean)
+        filename = f"ruleset_{index:03d}.json"
+        data = json.dumps(output, separators=(",", ":"))
+        (dnr_dir / filename).write_text(data)
+        total_bytes += len(data.encode())
+        resources.append({"id": f"ruleset_{index:03d}", "enabled": True, "path": f"dnr/{filename}"})
+    return {"rulesets": resources, "count": len(rules), "bytes": total_bytes, "files": len(chunks)}
+
+
+def extract_hide_off_hosts(triggers: list[dict]) -> set[str]:
+    hosts: set[str] = set()
+    for trigger in triggers:
+        for domain in trigger.get("if-domain", []):
+            host = domain[1:] if domain.startswith("*") else domain
+            if re.fullmatch(r"[a-z0-9.-]+", host):
+                hosts.add(host)
+        # Regex/entity forms are rare. They remain represented in the dynamic
+        # procedural/repair layer rather than being approximated here.
+    return hosts
+
+
+def compile_cosmetic_payload(texts: list[tuple[str, str]]) -> tuple[dict, Counter]:
+    rules = sc.Rules()
+    for _, text in texts:
+        sc.parse_list(text, rules, want_network=False, want_cosmetic=True)
+    generic_off = extract_hide_off_hosts(rules.generic_hide_off)
+    all_off = extract_hide_off_hosts(rules.all_hide_off)
+    groups: dict[tuple[tuple[str, ...], tuple[str, ...]], list[str]] = defaultdict(list)
+    stats: Counter = Counter()
+
+    def add(selectors, domains, excluded):
+        for selector in dict.fromkeys(selectors):
+            positive_exceptions = set(rules.hide_exceptions.get(selector, ()))
+            # Negative cosmetic exception subtraction cannot be represented in
+            # this compact payload. Keep the broad exception rather than hiding
+            # too much; the repair/procedural layer can still fix layout.
+            excluded_all = sorted(set(excluded) | positive_exceptions)
+            key = (tuple(sorted(set(domains))), tuple(excluded_all))
+            groups[key].append(selector)
+
+    add(rules.generic_hide, ["*"], sorted(generic_off | all_off))
+    for (kind, value), selectors in rules.domain_hide.items():
+        if kind == "unless":
+            add(selectors, ["*"], sorted(set(value) | all_off))
+        elif kind == "if":
+            add(selectors, list(value), sorted(all_off))
+        elif kind == "mixed":
+            domain, exclusions = value
+            add(selectors, [domain], sorted(set(exclusions) | all_off))
+        elif kind == "tld":
+            add(selectors, [value], sorted(all_off))
+
+    entries: list[dict] = []
+    exclusion_lists: dict[tuple[str, ...], int] = {}
+    exclusion_table: list[list[str]] = []
+    for (domains, excluded), selectors in sorted(groups.items()):
+        unique_selectors = list(dict.fromkeys(selectors))
+        stats["selectors"] += len(unique_selectors)
+        exclusion_key = tuple(excluded)
+        if exclusion_key and exclusion_key not in exclusion_lists:
+            exclusion_lists[exclusion_key] = len(exclusion_table)
+            exclusion_table.append(list(exclusion_key))
+        exclusion_index = exclusion_lists.get(exclusion_key)
+        for offset in range(0, len(unique_selectors), 80):
+            chunk = unique_selectors[offset:offset + 80]
+            css = ",\n".join(chunk) + " { display: none !important; }"
+            entry = {"domains": list(domains), "css": css}
+            if exclusion_index is not None:
+                # Exclusion arrays are repeated millions of times across grouped
+                # selectors. Keep one shared table and expand the tiny numeric
+                # reference only for rules matching the current host.
+                entry["xz"] = exclusion_index
+            entries.append(entry)
+    stats["entries"] = len(entries)
+    payload = sc.preindexed_domain_payload(entries)
+    exclusion_domains = sorted({domain for row in exclusion_table for domain in row})
+    exclusion_domain_index = {domain: index for index, domain in enumerate(exclusion_domains)}
+    packed_exclusions = []
+    bitmap_bytes = (len(exclusion_domains) + 7) // 8
+    for row in exclusion_table:
+        indexes = sorted(exclusion_domain_index[domain] for domain in row)
+        numeric = json.dumps(indexes, separators=(",", ":"))
+        bits = bytearray(bitmap_bytes)
+        for index in indexes:
+            bits[index // 8] |= 1 << (index % 8)
+        bitmap = base64.b64encode(bytes(bits)).decode("ascii")
+        # Sparse exception sets are smaller as integer references; the frequent
+        # large overlapping sets are much smaller as bitsets.
+        packed_exclusions.append(indexes if len(numeric) <= len(bitmap) + 2 else bitmap)
+    payload["zd"] = exclusion_domains
+    payload["z"] = packed_exclusions
+    return payload, stats
+
+
+def update_manifest(dnr_info: dict) -> None:
+    manifest_path = ROOT / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["declarative_net_request"] = {"rule_resources": dnr_info["rulesets"]}
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+
+
+def main() -> int:
+    config = json.loads((ROOT / "filters/sources.json").read_text())
+    texts = load_filter_texts(config)
+    print(f"loaded {len(texts)} filter lists")
+
+    network_rules, skipped, removeparam_exceptions = iter_network_rules(texts)
+    network_rules = apply_removeparam_exceptions(network_rules, removeparam_exceptions)
+    network_rules = synthesize_global_removeparam_rules(network_rules)
+    network_rules = merge_removeparam_rules(network_rules)
+    selected, trim_stats = trim_to_budget(network_rules)
+    dnr_info = write_dnr_rulesets(selected)
+    update_manifest(dnr_info)
+
+    cosmetic_payload, cosmetic_stats = compile_cosmetic_payload(texts)
+    cosmetic_js = (
+        "globalThis.ultimateBlockerCosmeticRules = "
+        + json.dumps(cosmetic_payload, separators=(",", ":"))
+        + ";\n"
+    )
+    (ROOT / "cosmetic-rules.js").write_text(cosmetic_js)
+
+    # Keep a tiny static stylesheet hook present even though exception-aware
+    # hiding is intentionally dynamic. Static unconditional hiding would break
+    # sites that filter authors explicitly exempted.
+    (ROOT / "generic-hiding.css").write_text("/* Exception-aware cosmetic hiding is generated in cosmetic-rules.js. */\n")
+
+    report = {
+        "networkCandidates": len(network_rules),
+        "networkSelected": len(selected),
+        "removeparamExceptions": len(removeparam_exceptions),
+        "selectedBySource": dict(Counter(rule.get("_source", "unknown") for rule in selected).most_common()),
+        "dnrFiles": dnr_info["files"],
+        "dnrBytes": dnr_info["bytes"],
+        "regexRules": trim_stats.get("regex-rules", 0),
+        "cosmeticSelectors": cosmetic_stats.get("selectors", 0),
+        "cosmeticEntries": cosmetic_stats.get("entries", 0),
+        "skipped": dict(skipped.most_common()),
+        "trim": dict(trim_stats),
+        "sha256": hashlib.sha256((json.dumps(selected, sort_keys=True) + cosmetic_js).encode()).hexdigest(),
+    }
+    (ROOT / "build-report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    print(json.dumps({k: v for k, v in report.items() if k != "skipped"}, indent=2))
+    print("top skipped:", ", ".join(f"{key} {value}" for key, value in skipped.most_common(12)))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

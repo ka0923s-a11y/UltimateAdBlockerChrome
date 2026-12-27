@@ -1,0 +1,379 @@
+{
+  "manifest_version": 3,
+  "name": "UltimateBlocker Chrome",
+  "description": "Ultimate Manifest V3 ad blocker: declarative network filtering, cosmetic filtering, scriptlets, video-ad defenses and popup protection.",
+  "version": "1.0.0",
+  "minimum_chrome_version": "120",
+  "icons": {
+    "48": "icon-48.png",
+    "96": "icon-96.png",
+    "128": "icon-128.png",
+    "256": "icon-256.png",
+    "512": "icon-512.png"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "css": [
+        "generic-hiding.css"
+      ],
+      "js": [
+        "compat.js",
+        "extended-css.js",
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "permissions": [
+    "activeTab",
+    "storage",
+    "scripting",
+    "declarativeNetRequest"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "advanced-scriptlets.js",
+        "advanced-scriptlet-rules.js",
+        "advanced-inline-rules.js",
+        "advanced-scriptlets-page.js",
+        "advanced-removeparam-rules.js",
+        "video-shield.js",
+        "resources/1x1.gif",
+        "resources/2x2.png",
+        "resources/32x32.png",
+        "resources/3x2.png",
+        "resources/README.txt",
+        "resources/adthrive_abd.js",
+        "resources/amazon_ads.js",
+        "resources/amazon_apstag.js",
+        "resources/ampproject_v0.js",
+        "resources/chartbeat.js",
+        "resources/click2load.html",
+        "resources/dom-inspector.html",
+        "resources/doubleclick_instream_ad_status.js",
+        "resources/empty",
+        "resources/epicker-ui.html",
+        "resources/fingerprint2.js",
+        "resources/fingerprint3.js",
+        "resources/freestar_pubfig.js",
+        "resources/fundingchoices-reject.js",
+        "resources/google-analytics_analytics.js",
+        "resources/google-analytics_cx_api.js",
+        "resources/google-analytics_ga.js",
+        "resources/google-analytics_inpage_linkid.js",
+        "resources/google-ima-dai.js",
+        "resources/google-ima.js",
+        "resources/googlesyndication_adsbygoogle.js",
+        "resources/googletagmanager_gtm.js",
+        "resources/googletagservices_gpt.js",
+        "resources/hd-main.js",
+        "resources/nitropay_ads.js",
+        "resources/nobab2.js",
+        "resources/noeval-silent.js",
+        "resources/noeval.js",
+        "resources/nofab.js",
+        "resources/noop-0.1s.mp3",
+        "resources/noop-0.5s.mp3",
+        "resources/noop-1s.mp4",
+        "resources/noop-vast2.xml",
+        "resources/noop-vast3.xml",
+        "resources/noop-vast4.xml",
+        "resources/noop-vmap1.xml",
+        "resources/noop.css",
+        "resources/noop.html",
+        "resources/noop.js",
+        "resources/noop.json",
+        "resources/noop.txt",
+        "resources/optimizely.js",
+        "resources/outbrain-widget.js",
+        "resources/piano-analytics.js",
+        "resources/popads-dummy.js",
+        "resources/popads.js",
+        "resources/prebid-ads.js",
+        "resources/scorecardresearch_beacon.js",
+        "resources/sensors-analytics.js",
+        "resources/transcend-reject.js"
+      ],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ]
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "UltimateBlocker",
+    "default_icon": {
+      "48": "icon-48.png",
+      "96": "icon-96.png",
+      "128": "icon-128.png"
+    }
+  },
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "ruleset_001",
+        "enabled": true,
+        "path": "dnr/ruleset_001.json"
+      },
+      {
+        "id": "ruleset_002",
+        "enabled": true,
+        "path": "dnr/ruleset_002.json"
+      },
+      {
+        "id": "ruleset_003",
+        "enabled": true,
+        "path": "dnr/ruleset_003.json"
+      },
+      {
+        "id": "ruleset_004",
+        "enabled": true,
+        "path": "dnr/ruleset_004.json"
+      },
+      {
+        "id": "ruleset_005",
+        "enabled": true,
+        "path": "dnr/ruleset_005.json"
+      },
+      {
+        "id": "ruleset_006",
+        "enabled": true,
+        "path": "dnr/ruleset_006.json"
+      },
+      {
+        "id": "ruleset_007",
+        "enabled": true,
+        "path": "dnr/ruleset_007.json"
+      },
+      {
+        "id": "ruleset_008",
+        "enabled": true,
+        "path": "dnr/ruleset_008.json"
+      },
+      {
+        "id": "ruleset_009",
+        "enabled": true,
+        "path": "dnr/ruleset_009.json"
+      },
+      {
+        "id": "ruleset_010",
+        "enabled": true,
+        "path": "dnr/ruleset_010.json"
+      },
+      {
+        "id": "ruleset_011",
+        "enabled": true,
+        "path": "dnr/ruleset_011.json"
+      },
+      {
+        "id": "ruleset_012",
+        "enabled": true,
+        "path": "dnr/ruleset_012.json"
+      },
+      {
+        "id": "ruleset_013",
+        "enabled": true,
+        "path": "dnr/ruleset_013.json"
+      },
+      {
+        "id": "ruleset_014",
+        "enabled": true,
+        "path": "dnr/ruleset_014.json"
+      },
+      {
+        "id": "ruleset_015",
+        "enabled": true,
+        "path": "dnr/ruleset_015.json"
+      },
+      {
+        "id": "ruleset_016",
+        "enabled": true,
+        "path": "dnr/ruleset_016.json"
+      },
+      {
+        "id": "ruleset_017",
+        "enabled": true,
+        "path": "dnr/ruleset_017.json"
+      },
+      {
+        "id": "ruleset_018",
+        "enabled": true,
+        "path": "dnr/ruleset_018.json"
+      },
+      {
+        "id": "ruleset_019",
+        "enabled": true,
+        "path": "dnr/ruleset_019.json"
+      },
+      {
+        "id": "ruleset_020",
+        "enabled": true,
+        "path": "dnr/ruleset_020.json"
+      },
+      {
+        "id": "ruleset_021",
+        "enabled": true,
+        "path": "dnr/ruleset_021.json"
+      },
+      {
+        "id": "ruleset_022",
+        "enabled": true,
+        "path": "dnr/ruleset_022.json"
+      },
+      {
+        "id": "ruleset_023",
+        "enabled": true,
+        "path": "dnr/ruleset_023.json"
+      },
+      {
+        "id": "ruleset_024",
+        "enabled": true,
+        "path": "dnr/ruleset_024.json"
+      },
+      {
+        "id": "ruleset_025",
+        "enabled": true,
+        "path": "dnr/ruleset_025.json"
+      },
+      {
+        "id": "ruleset_026",
+        "enabled": true,
+        "path": "dnr/ruleset_026.json"
+      },
+      {
+        "id": "ruleset_027",
+        "enabled": true,
+        "path": "dnr/ruleset_027.json"
+      },
+      {
+        "id": "ruleset_028",
+        "enabled": true,
+        "path": "dnr/ruleset_028.json"
+      },
+      {
+        "id": "ruleset_029",
+        "enabled": true,
+        "path": "dnr/ruleset_029.json"
+      },
+      {
+        "id": "ruleset_030",
+        "enabled": true,
+        "path": "dnr/ruleset_030.json"
+      },
+      {
+        "id": "ruleset_031",
+        "enabled": true,
+        "path": "dnr/ruleset_031.json"
+      },
+      {
+        "id": "ruleset_032",
+        "enabled": true,
+        "path": "dnr/ruleset_032.json"
+      },
+      {
+        "id": "ruleset_033",
+        "enabled": true,
+        "path": "dnr/ruleset_033.json"
+      },
+      {
+        "id": "ruleset_034",
+        "enabled": true,
+        "path": "dnr/ruleset_034.json"
+      },
+      {
+        "id": "ruleset_035",
+        "enabled": true,
+        "path": "dnr/ruleset_035.json"
+      },
+      {
+        "id": "ruleset_036",
+        "enabled": true,
+        "path": "dnr/ruleset_036.json"
+      },
+      {
+        "id": "ruleset_037",
+        "enabled": true,
+        "path": "dnr/ruleset_037.json"
+      },
+      {
+        "id": "ruleset_038",
+        "enabled": true,
+        "path": "dnr/ruleset_038.json"
+      },
+      {
+        "id": "ruleset_039",
+        "enabled": true,
+        "path": "dnr/ruleset_039.json"
+      },
+      {
+        "id": "ruleset_040",
+        "enabled": true,
+        "path": "dnr/ruleset_040.json"
+      },
+      {
+        "id": "ruleset_041",
+        "enabled": true,
+        "path": "dnr/ruleset_041.json"
+      },
+      {
+        "id": "ruleset_042",
+        "enabled": true,
+        "path": "dnr/ruleset_042.json"
+      },
+      {
+        "id": "ruleset_043",
+        "enabled": true,
+        "path": "dnr/ruleset_043.json"
+      },
+      {
+        "id": "ruleset_044",
+        "enabled": true,
+        "path": "dnr/ruleset_044.json"
+      },
+      {
+        "id": "ruleset_045",
+        "enabled": true,
+        "path": "dnr/ruleset_045.json"
+      },
+      {
+        "id": "ruleset_046",
+        "enabled": true,
+        "path": "dnr/ruleset_046.json"
+      },
+      {
+        "id": "ruleset_047",
+        "enabled": true,
+        "path": "dnr/ruleset_047.json"
+      },
+      {
+        "id": "ruleset_048",
+        "enabled": true,
+        "path": "dnr/ruleset_048.json"
+      },
+      {
+        "id": "ruleset_049",
+        "enabled": true,
+        "path": "dnr/ruleset_049.json"
+      },
+      {
+        "id": "ruleset_050",
+        "enabled": true,
+        "path": "dnr/ruleset_050.json"
+      }
+    ]
+  }
+}

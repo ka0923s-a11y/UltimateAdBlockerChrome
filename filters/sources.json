@@ -1,0 +1,457 @@
+{
+  "maxRulesPerBlocker": 150000,
+  "lists": {
+    "easyprivacy.txt": {
+      "url": "https://easylist.to/easylist/easyprivacy.txt",
+      "license": "GPL-3.0 / CC BY-SA 3.0"
+    },
+    "easylist.txt": {
+      "url": "https://easylist-downloads.adblockplus.org/easylist.txt",
+      "license": "GPL-3.0 / CC BY-SA 3.0"
+    },
+    "advblock.txt": {
+      "url": "https://easylist-downloads.adblockplus.org/advblock.txt",
+      "license": "CC BY 3.0 (RU AdList)"
+    },
+    "ultimateblocker.txt": {
+      "license": "Rinse Source License (sale reserved to the author)"
+    },
+    "adguard-base.txt": {
+      "url": "https://filters.adtidy.org/extension/chromium/filters/2.txt",
+      "license": "GPL-3.0"
+    },
+    "adguard-japanese.txt": {
+      "url": "https://filters.adtidy.org/extension/chromium/filters/7.txt",
+      "license": "GPL-3.0"
+    },
+    "adguard-mobile.txt": {
+      "url": "https://filters.adtidy.org/extension/chromium/filters/11.txt",
+      "license": "GPL-3.0"
+    },
+    "adguard-annoyances.txt": {
+      "url": "https://filters.adtidy.org/extension/chromium/filters/14.txt",
+      "license": "GPL-3.0"
+    },
+    "adguard-social.txt": {
+      "url": "https://filters.adtidy.org/extension/chromium/filters/4.txt",
+      "license": "GPL-3.0"
+    },
+    "fanboy-annoyance.txt": {
+      "url": "https://easylist-downloads.adblockplus.org/fanboy-annoyance.txt",
+      "license": "CC BY 3.0"
+    },
+    "easylist-cookie.txt": {
+      "url": "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt",
+      "license": "CC BY 3.0"
+    },
+    "phishing-filter.txt": {
+      "url": "https://malware-filter.gitlab.io/malware-filter/phishing-filter.txt",
+      "license": "CC BY-SA 4.0 (filter data); see upstream for source-feed terms"
+    },
+    "hagezi-light.txt": {
+      "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt",
+      "license": "GPL-3.0"
+    },
+    "oisd-small.txt": {
+      "url": "https://small.oisd.nl/",
+      "license": "GPL-3.0"
+    },
+    "adguard-tracking.txt": {
+      "url": "https://filters.adtidy.org/extension/chromium/filters/3.txt",
+      "license": "GPL-3.0"
+    },
+    "uassets-filters.txt": {
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt",
+      "license": "GPL-3.0"
+    },
+    "uassets-filters-2024.txt": {
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-2024.txt",
+      "license": "GPL-3.0"
+    },
+    "uassets-filters-2025.txt": {
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-2025.txt",
+      "license": "GPL-3.0"
+    },
+    "uassets-quick-fixes.txt": {
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/quick-fixes.txt",
+      "license": "GPL-3.0"
+    },
+    "uassets-experimental.txt": {
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/experimental.txt",
+      "license": "GPL-3.0"
+    },
+    "uassets-legacy.txt": {
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/legacy.txt",
+      "license": "GPL-3.0"
+    },
+    "uassets-filters-general.txt": {
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-general.txt",
+      "license": "GPL-3.0"
+    },
+    "uassets-filters-mobile.txt": {
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-mobile.txt",
+      "license": "GPL-3.0"
+    },
+    "uassets-filters-2020.txt": {
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-2020.txt",
+      "license": "GPL-3.0"
+    },
+    "uassets-filters-2021.txt": {
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-2021.txt",
+      "license": "GPL-3.0"
+    },
+    "uassets-filters-2022.txt": {
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-2022.txt",
+      "license": "GPL-3.0"
+    },
+    "uassets-filters-2023.txt": {
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-2023.txt",
+      "license": "GPL-3.0"
+    },
+    "uassets-filters-2026.txt": {
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-2026.txt",
+      "license": "GPL-3.0"
+    },
+    "uassets-unbreak.txt": {
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/unbreak.txt",
+      "license": "GPL-3.0"
+    },
+    "uassets-privacy.txt": {
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/privacy.txt",
+      "license": "GPL-3.0"
+    },
+    "uassets-badware.txt": {
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/badware.txt",
+      "license": "GPL-3.0"
+    },
+    "uassets-resource-abuse.txt": {
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/resource-abuse.txt",
+      "license": "GPL-3.0"
+    },
+    "uassets-annoyances.txt": {
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/annoyances.txt",
+      "license": "GPL-3.0"
+    },
+    "uassets-annoyances-cookies.txt": {
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/annoyances-cookies.txt",
+      "license": "GPL-3.0"
+    },
+    "uassets-annoyances-others.txt": {
+      "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/annoyances-others.txt",
+      "license": "GPL-3.0"
+    },
+    "adguard-url-tracking.txt": {
+      "url": "https://filters.adtidy.org/extension/chromium/filters/17.txt",
+      "license": "GPL-3.0",
+      "homepage": "https://adguard.com/kb/general/ad-filtering/filter-policy/"
+    }
+  },
+  "blockers": {
+    "Ads": {
+      "output": "Extensions/Blockers/Ads/blockerList.json",
+      "sources": [
+        {
+          "file": "adguard-base.txt",
+          "cosmetic": false
+        },
+        {
+          "file": "easylist.txt",
+          "cosmetic": false
+        },
+        {
+          "file": "adguard-annoyances.txt",
+          "cosmetic": false,
+          "onlyAffinity": true
+        },
+        {
+          "file": "advblock.txt",
+          "cosmetic": false
+        },
+        {
+          "file": "adguard-japanese.txt",
+          "cosmetic": false
+        },
+        {
+          "file": "adguard-mobile.txt",
+          "cosmetic": false
+        },
+        {
+          "file": "ultimateblocker.txt",
+          "cosmetic": false
+        },
+        {
+          "file": "uassets-quick-fixes.txt"
+        },
+        {
+          "file": "uassets-experimental.txt"
+        },
+        {
+          "file": "uassets-filters-2026.txt"
+        },
+        {
+          "file": "uassets-filters-2025.txt"
+        },
+        {
+          "file": "uassets-filters-2024.txt"
+        },
+        {
+          "file": "uassets-filters-2023.txt"
+        },
+        {
+          "file": "uassets-filters-2022.txt"
+        },
+        {
+          "file": "uassets-filters-2021.txt"
+        },
+        {
+          "file": "uassets-filters-2020.txt"
+        },
+        {
+          "file": "uassets-filters.txt"
+        },
+        {
+          "file": "uassets-filters-mobile.txt"
+        },
+        {
+          "file": "uassets-unbreak.txt"
+        },
+        {
+          "file": "uassets-resource-abuse.txt"
+        },
+        {
+          "file": "uassets-filters-general.txt"
+        },
+        {
+          "file": "uassets-legacy.txt"
+        }
+      ]
+    },
+    "Privacy": {
+      "output": "Extensions/Blockers/Privacy/blockerList.json",
+      "sources": [
+        {
+          "file": "easyprivacy.txt",
+          "cosmetic": false
+        },
+        {
+          "file": "adguard-tracking.txt",
+          "cosmetic": false
+        },
+        {
+          "file": "adguard-base.txt",
+          "cosmetic": false,
+          "onlyAffinity": true
+        },
+        {
+          "file": "adguard-japanese.txt",
+          "cosmetic": false,
+          "onlyAffinity": true
+        },
+        {
+          "file": "adguard-annoyances.txt",
+          "cosmetic": false,
+          "onlyAffinity": true
+        },
+        {
+          "file": "uassets-privacy.txt",
+          "cosmetic": false
+        }
+      ],
+      "navigationSafety": false,
+      "dropDuplicatesIn": [
+        "PrivacyPlus"
+      ]
+    },
+    "PrivacyPlus": {
+      "output": "Extensions/Blockers/PrivacyPlus/blockerList.json",
+      "sources": [
+        {
+          "file": "easyprivacy.txt",
+          "cosmetic": false,
+          "exceptionsOnly": true
+        },
+        {
+          "file": "adguard-tracking.txt",
+          "cosmetic": false,
+          "exceptionsOnly": true
+        },
+        {
+          "file": "oisd-small.txt",
+          "cosmetic": false
+        },
+        {
+          "file": "hagezi-light.txt",
+          "cosmetic": false
+        },
+        {
+          "file": "adguard-tracking.txt",
+          "cosmetic": false,
+          "onlyAffinity": true
+        },
+        {
+          "file": "adguard-base.txt",
+          "cosmetic": false,
+          "onlyAffinity": true
+        },
+        {
+          "file": "adguard-japanese.txt",
+          "cosmetic": false,
+          "onlyAffinity": true
+        },
+        {
+          "file": "adguard-annoyances.txt",
+          "cosmetic": false,
+          "onlyAffinity": true
+        }
+      ],
+      "navigationSafety": false
+    },
+    "Cosmetic": {
+      "output": "Extensions/Blockers/Cosmetic/blockerList.json",
+      "sources": [
+        {
+          "file": "adguard-base.txt",
+          "network": false
+        },
+        {
+          "file": "easylist.txt",
+          "network": false
+        },
+        {
+          "file": "adguard-annoyances.txt",
+          "network": false,
+          "onlyAffinity": true
+        },
+        {
+          "file": "advblock.txt",
+          "network": false
+        },
+        {
+          "file": "easyprivacy.txt",
+          "network": false
+        },
+        {
+          "file": "adguard-japanese.txt",
+          "network": false
+        },
+        {
+          "file": "adguard-mobile.txt",
+          "network": false
+        },
+        {
+          "file": "ultimateblocker.txt",
+          "network": false
+        },
+        {
+          "file": "uassets-quick-fixes.txt",
+          "network": false
+        },
+        {
+          "file": "uassets-experimental.txt",
+          "network": false
+        },
+        {
+          "file": "uassets-filters-2026.txt",
+          "network": false
+        },
+        {
+          "file": "uassets-filters-2025.txt",
+          "network": false
+        },
+        {
+          "file": "uassets-filters-2024.txt",
+          "network": false
+        },
+        {
+          "file": "uassets-filters-2023.txt",
+          "network": false
+        },
+        {
+          "file": "uassets-filters-2022.txt",
+          "network": false
+        },
+        {
+          "file": "uassets-filters-2021.txt",
+          "network": false
+        },
+        {
+          "file": "uassets-filters-2020.txt",
+          "network": false
+        },
+        {
+          "file": "uassets-filters.txt",
+          "network": false
+        },
+        {
+          "file": "uassets-filters-mobile.txt",
+          "network": false
+        },
+        {
+          "file": "uassets-unbreak.txt",
+          "network": false
+        },
+        {
+          "file": "uassets-resource-abuse.txt",
+          "network": false
+        },
+        {
+          "file": "uassets-filters-general.txt",
+          "network": false
+        },
+        {
+          "file": "uassets-legacy.txt",
+          "network": false
+        }
+      ]
+    },
+    "Annoyances": {
+      "output": "Extensions/Blockers/Annoyances/blockerList.json",
+      "sources": [
+        {
+          "file": "adguard-base.txt",
+          "onlyAffinity": true
+        },
+        {
+          "file": "adguard-annoyances.txt"
+        },
+        {
+          "file": "fanboy-annoyance.txt"
+        },
+        {
+          "file": "easylist-cookie.txt"
+        },
+        {
+          "file": "adguard-social.txt"
+        },
+        {
+          "file": "uassets-annoyances.txt"
+        },
+        {
+          "file": "uassets-annoyances-cookies.txt"
+        },
+        {
+          "file": "uassets-annoyances-others.txt"
+        }
+      ]
+    },
+    "Security": {
+      "output": "Extensions/Blockers/Security/blockerList.json",
+      "sources": [
+        {
+          "file": "phishing-filter.txt",
+          "cosmetic": false
+        },
+        {
+          "file": "adguard-base.txt",
+          "cosmetic": false,
+          "onlyAffinity": true
+        },
+        {
+          "file": "uassets-badware.txt",
+          "cosmetic": false
+        }
+      ],
+      "navigationSafety": false
+    }
+  }
+}

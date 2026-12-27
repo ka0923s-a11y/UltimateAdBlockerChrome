@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""End-to-end Chrome validation on a local Ubuntu machine.
+
+This intentionally uses a headful temporary Chrome profile: Chrome's headless
+mode does not reliably load unpacked MV3 extensions. No GitHub Actions are used.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from functools import partial
+import urllib.request
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+try:
+    import websocket
+except ImportError:  # pragma: no cover - environment guidance
+    print("python3-websocket (websocket-client) is required", file=sys.stderr)
+    raise SystemExit(2)
+
+ROOT = Path(__file__).resolve().parents[1]
+CHROME_CANDIDATES = [
+    os.environ.get("CHROME_BIN", ""),
+    "/opt/.devin/chrome/chrome/linux-156.0.8078.47/chrome-linux64/chrome",
+    shutil.which("google-chrome") or "",
+    shutil.which("chromium") or "",
+    shutil.which("chromium-browser") or "",
+]
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class Recorder(SimpleHTTPRequestHandler):
+    requests: list[str] = []
+
+    def log_message(self, fmt, *args):
+        line = fmt % args
+        if line.startswith("GET "):
+            Recorder.requests.append(line.split(" ", 2)[1])
+        else:
+            Recorder.requests.append(line)
+
+
+def write_test_pages(directory: Path) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "cosmetic.html").write_text("""<!doctype html><meta charset=utf-8><title>cosmetic</title>
+<div class=adv-text id=adv>ad</div><div id=onetrust-consent-sdk>consent</div>
+<script>window.resourceResults=[];function probe(t,s){const e=document.createElement(t);e.src=s;e.onload=()=>resourceResults.push([s,'load']);e.onerror=()=>resourceResults.push([s,'error']);document.body.appendChild(e)}probe('script','https://doubleclick.net/test.js');probe('img','https://medialhot.shop/test.gif')</script>
+""")
+    (directory / "surrogate.html").write_text("""<!doctype html><meta charset=utf-8><title>surrogate</title>
+<script src="https://www.googlesyndication.com/pagead/js/adsbygoogle.js"></script>
+<script src="https://imasdk.googleapis.com/js/sdkloader/ima3.js"></script>
+<script src="https://www.google-analytics.com/analytics.js"></script>
+""")
+    (directory / "strip.html").write_text("<!doctype html><title>strip</title>ok")
+    (directory / "video.html").write_text("""<!doctype html><meta charset=utf-8><title>video</title>
+<video id=v controls muted src="/noop.mp4"></video><script>
+function openAdThenPlay(){const w=window.open('https://doubleclick.net/pop','_blank');window.popupResult={null:w===null,href:w&&String(w.location&&w.location.href)};document.getElementById('v').play().then(()=>window.playState='playing',e=>window.playState=String(e))}
+</script>
+""")
+    shutil.copy2(ROOT / "resources" / "noop-1s.mp4", directory / "noop.mp4")
+
+
+class Cdp:
+    def __init__(self, url: str):
+        self.ws = websocket.create_connection(url, suppress_origin=True, timeout=20)
+        self.next_id = 0
+
+    def cmd(self, method: str, params: dict | None = None):
+        self.next_id += 1
+        ident = self.next_id
+        self.ws.send(json.dumps({"id": ident, "method": method, "params": params or {}}))
+        while True:
+            reply = json.loads(self.ws.recv())
+            if reply.get("id") == ident:
+                return reply
+
+    def eval(self, expression: str):
+        reply = self.cmd("Runtime.evaluate", {"expression": expression, "awaitPromise": True, "returnByValue": True})
+        result = reply.get("result", {})
+        if result.get("exceptionDetails"):
+            return {"__error__": result["exceptionDetails"]}
+        return result.get("result", {}).get("value")
+
+    def close(self):
+        self.ws.close()
+
+
+def wait_targets(port: int, timeout=20) -> list[dict]:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            return json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=1))
+        except Exception:
+            time.sleep(0.2)
+    raise RuntimeError("Chrome DevTools endpoint did not start")
+
+
+def main() -> int:
+    chrome = next((path for path in CHROME_CANDIDATES if path and Path(path).exists()), None)
+    if not chrome:
+        print("Chrome binary not found", file=sys.stderr)
+        return 2
+    tmp = Path(tempfile.mkdtemp(prefix="uabc-browser-validate-"))
+    profile = tmp / "profile"
+    pages = tmp / "pages"
+    write_test_pages(pages)
+    Recorder.requests = []
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), partial(Recorder, directory=str(pages)))
+    server_port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    debug_port = free_port()
+    env = os.environ.copy()
+    env.setdefault("DISPLAY", ":0")
+    started = time.time()
+    process = subprocess.Popen([
+        chrome,
+        f"--user-data-dir={profile}",
+        f"--remote-debugging-port={debug_port}",
+        "--no-first-run",
+        f"--load-extension={ROOT}",
+        "about:blank",
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, start_new_session=True)
+    results: dict[str, object] = {}
+    failures: list[str] = []
+    try:
+        targets = wait_targets(debug_port)
+        results["startupSeconds"] = round(time.time() - started, 2)
+        service_worker = None
+        worker = None
+        deadline = time.time() + 8
+        while time.time() < deadline and worker is None:
+            candidates = [
+                t for t in wait_targets(debug_port, 1)
+                if t.get("type") == "service_worker" and t.get("url", "").startswith("chrome-extension://")
+            ]
+            for candidate in candidates:
+                probe = Cdp(candidate["webSocketDebuggerUrl"])
+                name = probe.eval("chrome.runtime.getManifest().name")
+                if name == "UltimateBlocker Chrome":
+                    service_worker = candidate
+                    worker = probe
+                    break
+                probe.close()
+            if worker is None:
+                time.sleep(0.2)
+        if not service_worker or worker is None:
+            failures.append("extension service worker did not start")
+        else:
+            time.sleep(1)
+            results["enabledRulesets"] = worker.eval("chrome.declarativeNetRequest.getEnabledRulesets().then(x=>x.length)")
+            results["availableStaticRuleCount"] = worker.eval("chrome.declarativeNetRequest.getAvailableStaticRuleCount()")
+            results["registeredContentScripts"] = worker.eval("chrome.scripting.getRegisteredContentScripts().then(x=>x.map(y=>y.id))")
+            results["registrationError"] = worker.eval("globalThis.videoShieldRegistrationError || (typeof videoShieldRegistrationError !== 'undefined' ? videoShieldRegistrationError : '')")
+            results["allowlistWrite"] = worker.eval("chromeSetSite('localhost',true).then(r=>r.off===true).catch(e=>String(e))")
+            results["allowlistSessionRules"] = worker.eval("chrome.declarativeNetRequest.getSessionRules().then(x=>x.length)")
+            worker.eval("chromeSetSite('localhost',false).catch(()=>false)")
+            worker.close()
+        if results.get("enabledRulesets") != 50:
+            failures.append("50 static rulesets are not enabled")
+        if not isinstance(results.get("availableStaticRuleCount"), int):
+            failures.append("static DNR quota unavailable")
+        if len(results.get("registeredContentScripts") or []) < 4:
+            failures.append("early MAIN/procedural content scripts missing")
+
+        page_target = next(t for t in wait_targets(debug_port, 2) if t.get("type") == "page")
+        page = Cdp(page_target["webSocketDebuggerUrl"])
+        base = f"http://127.0.0.1:{server_port}"
+
+        page.cmd("Page.enable")
+        page.cmd("Network.enable")
+        page.cmd("Page.navigate", {"url": f"{base}/strip.html?fbclid=abc&utm_source=x&utm_medium=y&keep=1"})
+        time.sleep(2)
+        strip_hits = [url for url in Recorder.requests if "/strip.html" in url]
+        results["stripRequest"] = strip_hits[-1] if strip_hits else None
+        if not strip_hits or "fbclid" in strip_hits[-1] or "utm_source" in strip_hits[-1] or "utm_medium" in strip_hits[-1] or "keep=1" not in strip_hits[-1]:
+            failures.append("removeparam top-level stripping failed")
+
+        page.cmd("Page.navigate", {"url": f"{base}/cosmetic.html"})
+        time.sleep(5)
+        results["cosmetic"] = page.eval("({shield:window.ultimateBlockerVideoShield===true,adv:getComputedStyle(document.querySelector('#adv')).display,consent:getComputedStyle(document.querySelector('#onetrust-consent-sdk')).display,resources:window.resourceResults})")
+        cosmetic = results["cosmetic"] if isinstance(results.get("cosmetic"), dict) else {}
+        if cosmetic.get("shield") is not True:
+            failures.append("video shield missing")
+        if cosmetic.get("adv") != "none" or cosmetic.get("consent") != "none":
+            failures.append("cosmetic hiding failed")
+
+        page.cmd("Page.navigate", {"url": f"{base}/surrogate.html"})
+        time.sleep(5)
+        results["surrogates"] = page.eval("({ima:!!(window.google&&window.google.ima),adsbygoogle:typeof window.adsbygoogle,ga:typeof window.ga||typeof window.gtag})")
+        surrogates = results["surrogates"] if isinstance(results.get("surrogates"), dict) else {}
+        if surrogates.get("ima") is not True:
+            failures.append("IMA surrogate missing")
+        if surrogates.get("adsbygoogle") in (None, "undefined"):
+            failures.append("AdSense surrogate missing")
+
+        page.cmd("Page.navigate", {"url": f"{base}/video.html"})
+        time.sleep(2)
+        page.eval("openAdThenPlay()")
+        time.sleep(3)
+        results["videoPopup"] = page.eval("({popup:window.popupResult,playState:window.playState,paused:document.getElementById('v').paused,time:document.getElementById('v').currentTime})")
+        video = results["videoPopup"] if isinstance(results.get("videoPopup"), dict) else {}
+        popup = video.get("popup") or {}
+        if popup.get("null") is not False:
+            failures.append("popup decoy missing")
+        if video.get("paused") is not False and not (video.get("time") or 0) > 0:
+            failures.append("video did not play after blocked popup")
+        page.close()
+    finally:
+        try:
+            os.killpg(process.pid, 15)
+        except Exception:
+            pass
+        time.sleep(0.5)
+        try:
+            os.killpg(process.pid, 9)
+        except Exception:
+            pass
+        httpd.shutdown()
+    results["ok"] = not failures
+    results["failures"] = failures
+    print(json.dumps(results, indent=2, sort_keys=True))
+    shutil.rmtree(tmp, ignore_errors=True)
+    return 0 if not failures else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -153,7 +153,7 @@ IGNORED_OPTIONS = {
     "app", "approx", "badfilter", "cookie", "cmp", "ehide", "empty", "ghide",
     "genericblock", "generichide", "elemhide", "inline-script", "jsinject",
     "network", "other", "popunder", "product", "probe", "redirector", "remove",
-    "shide", "specifichide", "xhr", "_",
+    "shide", "specifichide", "xhr", "_", "reason",
 }
 UNSUPPORTED_MODIFIERS = {
     "permissions", "replace", "uritransform", "urlskip", "webrtc", "xattr",
@@ -526,6 +526,9 @@ def parse_dnr_options(text: str) -> dict:
             out["redirect_option"] = name.split("=", 1)[0]
         elif name == "all":
             out["types"].update(ALL_DNR_TYPES)
+        elif name.startswith("reason="):
+            # uBO badware documentation metadata; never a filtering semantic.
+            continue
         elif name in IGNORED_OPTIONS:
             # Cosmetic/configuration modifiers are handled by the runtime layers
             # or are meaningless for DNR, but resource-type names must be parsed
@@ -604,10 +607,18 @@ def network_rule_to_dnr(line: str, source: str) -> dict | None:
             raise sc.Skip("regex")
         condition["regexFilter"] = regex
     else:
-        if not pattern_text and (opts["removeparam"] or opts["removeparam_bare"] or (opts["csp_present"] and opts["domains"])):
+        if not pattern_text and (
+            opts["removeparam"] or opts["removeparam_bare"]
+            or (opts["csp_present"] and opts["domains"])
+            or (opts["domains"] or opts["request_domains"])
+        ):
             # A filter consisting only of $removeparam is intentionally global.
             # Domain-scoped header policies likewise need a match-all URL once
-            # their narrowing initiator/request domains are represented.
+            # their narrowing initiator/request domains are represented. Empty
+            # target patterns narrowed by positive initiator/to domains are the
+            # per-site anti-adblock nukes such as
+            # `$script,third-party,denyallow=...,domain=example.com`; without
+            # positive scoping they would be global blocks and remain unsafe.
             condition["urlFilter"] = "*"
         else:
             condition["urlFilter"] = normalize_url_pattern(pattern_text, opts)
@@ -1060,15 +1071,50 @@ def compile_responseheader_removals(texts: list[tuple[str, str]]) -> tuple[list[
     return rules, stats
 
 
+def badfilter_target(line: str) -> str | None:
+    """Return the canonical rule a `$badfilter` line disables, or None."""
+    if "badfilter" not in line.lower():
+        return None
+    allow = line.startswith("@@")
+    effective = line[2:] if allow else line
+    try:
+        pattern, options_text = sc.split_raw_options(effective)
+    except Exception:
+        return None
+    parts = sc.split_modifier_options(options_text)
+    lowered = [part.strip().lower() for part in parts]
+    if "badfilter" not in lowered:
+        return None
+    kept = [part for part, low in zip(parts, lowered) if low != "badfilter"]
+    return ("@@" if allow else "") + pattern + ("$" + ",".join(kept) if kept else "")
+
+
+def collect_badfilter_targets(texts: list[tuple[str, str]]) -> set[str]:
+    disabled: set[str] = set()
+    for _, text in texts:
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line or "badfilter" not in line.lower():
+                continue
+            target = badfilter_target(line)
+            if target:
+                disabled.add(target)
+    return disabled
+
+
 def iter_network_rules(texts: list[tuple[str, str]]) -> tuple[list[dict], Counter, list[dict]]:
     rules: list[dict] = []
     skipped: Counter = Counter()
     removeparam_exceptions: list[dict] = []
     seen: set[str] = set()
+    disabled = collect_badfilter_targets(texts)
     for source, text in texts:
         for raw in text.splitlines():
             line = raw.strip()
             if not line or line.startswith("!") or line.startswith("["):
+                continue
+            if line in disabled:
+                skipped["badfilter-disabled"] += 1
                 continue
             try:
                 line = sc.normalize_css_injection(line)
@@ -1080,6 +1126,9 @@ def iter_network_rules(texts: list[tuple[str, str]]) -> tuple[list[dict], Counte
                 # allow rules would incorrectly exempt those targets from every
                 # unrelated block rule, so do not use it here.
                 for candidate in [line]:
+                    if "badfilter" in candidate.lower():
+                        skipped["badfilter-marker"] += 1
+                        continue
                     if "$cookie" in candidate.lower():
                         skipped["cookie-runtime-only"] += 1
                         continue

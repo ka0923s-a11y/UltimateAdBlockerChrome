@@ -1367,6 +1367,65 @@ def synthesize_global_removeparam_rules(rules: list[dict]) -> list[dict]:
     return [rule for index, rule in enumerate(rules) if index not in drop] + synthesized
 
 
+
+PLAIN_HOST_URLFILTER = re.compile(r"^\|\|([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*)\^$")
+
+
+def merge_host_rules(rules: list[dict]) -> tuple[list[dict], int]:
+    """Collapse plain ||host^ rules into shared rules with requestDomains arrays.
+
+    A DNR rule counts once against the static budget no matter how many domains
+    its requestDomains list carries (verified empirically in Chrome 156), and
+    requestDomains matching reproduces ||host^ semantics exactly: the listed
+    domain and its subdomains match, while lookalike suffixes do not. Merging
+    the bulk host blocks therefore multiplies the effective rule budget by
+    orders of magnitude without any semantic change, because every member rule
+    shared the identical action, priority and remaining condition.
+    """
+    groups: dict[tuple, dict] = {}
+    out: list[dict] = []
+    mergeable = 0
+    for rule in rules:
+        condition = rule.get("condition", {})
+        url_filter = condition.get("urlFilter", "")
+        match = PLAIN_HOST_URLFILTER.match(url_filter) if url_filter else None
+        if (
+            not match
+            or "regexFilter" in condition
+            or "requestDomains" in condition
+            or "excludedRequestDomains" in condition
+            or "responseHeaders" in condition
+            or "excludedResponseHeaders" in condition
+            or condition.get("isUrlFilterCaseSensitive")
+        ):
+            out.append(rule)
+            continue
+        remainder = {k: v for k, v in condition.items() if k != "urlFilter"}
+        key = (
+            json.dumps(rule["action"], sort_keys=True, separators=(",", ":")),
+            rule.get("priority", 1),
+            json.dumps(remainder, sort_keys=True, separators=(",", ":")),
+        )
+        group = groups.get(key)
+        if group is None:
+            group = {"template": rule, "hosts": []}
+            groups[key] = group
+        group["hosts"].append(match.group(1))
+        mergeable += 1
+    merged: list[dict] = []
+    for group in groups.values():
+        template = group["template"]
+        hosts = sorted(set(group["hosts"]))
+        for start in range(0, len(hosts), 4000):
+            chunk = hosts[start:start + 4000]
+            condition = {k: v for k, v in template["condition"].items() if k != "urlFilter"}
+            condition["requestDomains"] = chunk
+            merged.append({**template, "condition": condition})
+    # Merged arrays first: one slot covers thousands of hosts, so they must win
+    # the budget race against single-pattern rules. Rule order carries no
+    # filtering semantic because DNR evaluation is priority-based.
+    return merged + out, mergeable
+
 def merge_removeparam_rules(rules: list[dict]) -> list[dict]:
     """Merge exact removeparam rules that share one network condition.
 
@@ -1811,6 +1870,7 @@ def main() -> int:
     network_rules = apply_removeparam_exceptions(network_rules, removeparam_exceptions)
     network_rules = synthesize_global_removeparam_rules(network_rules)
     network_rules = merge_removeparam_rules(network_rules)
+    network_rules, merged_host_count = merge_host_rules(network_rules)
     selected, trim_stats = trim_to_budget(network_rules)
     dnr_info = write_dnr_rulesets(selected)
     update_manifest(dnr_info)
@@ -1830,6 +1890,7 @@ def main() -> int:
     (ROOT / "generic-hiding.css").write_text("/* Exception-aware cosmetic hiding is generated in cosmetic-rules.js. */\n")
 
     report = {
+        "mergedHostRules": merged_host_count,
         "networkCandidates": len(network_rules),
         "networkCandidatesBySource": dict(Counter(rule.get("_source", "unknown") for rule in network_rules).most_common()),
         "networkSelected": len(selected),

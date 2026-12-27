@@ -893,11 +893,34 @@ function syncOverflowDynamicRulesOnce() {
   return overflowSyncPromise;
 }
 
+
+function hardenPrivacyNetworkSettings() {
+  // Browser-level privacy surfaces that no filter list can cover. These are
+  // read-mostly hardening switches; controlled-by-extension is intentional.
+  try {
+    chrome.privacy?.network?.webRTCIPHandlingPolicy?.set(
+      { value: "default_public_interface_only" },
+      () => void chrome.runtime.lastError,
+    );
+    chrome.privacy?.network?.networkPredictionEnabled?.set(
+      { value: false },
+      () => void chrome.runtime.lastError,
+    );
+    chrome.privacy?.websites?.hyperLinkAuditingEnabled?.set(
+      { value: false },
+      () => void chrome.runtime.lastError,
+    );
+  } catch (_) {
+    // Older channels may lack individual settings; each setter is independent.
+  }
+}
+
+hardenPrivacyNetworkSettings();
 syncVideoShieldContentScript();
 syncAllowlistSessionRules();
 syncOverflowDynamicRulesOnce();
 loadAdvancedData().catch(() => {});
-chrome.runtime.onInstalled.addListener(() => { syncVideoShieldContentScript(); syncAllowlistSessionRules(); syncOverflowDynamicRulesOnce(); });
+chrome.runtime.onInstalled.addListener(() => { hardenPrivacyNetworkSettings(); syncVideoShieldContentScript(); syncAllowlistSessionRules(); syncOverflowDynamicRulesOnce(); });
 chrome.runtime.onStartup.addListener(() => { syncVideoShieldContentScript(); syncAllowlistSessionRules(); syncOverflowDynamicRulesOnce(); });
 
 function applyAdvancedLoaded(sender, host, ancestorHost = "") {

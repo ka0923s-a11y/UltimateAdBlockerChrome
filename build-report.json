@@ -25,9 +25,9 @@
   },
   "cosmeticEntries": 65511,
   "cosmeticSelectors": 180136,
-  "dnrBytes": 32414137,
+  "dnrBytes": 32414116,
   "dnrFiles": 19,
-  "mergedHostRules": 421241,
+  "mergedHostRules": 421240,
   "networkCandidates": 121256,
   "networkCandidatesBySource": {
     "adguard-annoyances.txt": 5751,
@@ -115,7 +115,7 @@
     "uassets-unbreak.txt": 1532,
     "ultimateblocker.txt": 109
   },
-  "sha256": "d9bd88d4619c79cbf1508efcdf00c3561129b811d90b46c8961362ecdbb303c6",
+  "sha256": "6ede4a108115249aadb22d93425fc055b4bf6d7f3a3b68720f6a53b7a2b7d5ff",
   "skipped": {
     "complex-header-rule": 1,
     "complex-removeparam": 81,

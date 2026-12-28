@@ -124,3 +124,8 @@ youtube.com##ytm-companion-slot
 ||ads-api.twitter.com^
 ||ads.pinterest.com^
 ||ads.youtube.com^
+
+! HaGeZi pro blocks arclight.vimeo.com at host level, but the host also serves
+! player functionality; AdGuard/uBO block only its telemetry paths. Disable the
+! host-wide rule so the precise path rules keep working without playback risk.
+||arclight.vimeo.com^$badfilter

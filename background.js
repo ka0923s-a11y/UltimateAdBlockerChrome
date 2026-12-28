@@ -994,6 +994,75 @@ async function chromeSetSite(host, off) {
   return { ok: true, site: normalized, off, sites: next };
 }
 
+
+// Per-tab blocked-request counters and toolbar badge. Uses the feedback
+// permission to poll matched DNR rules; matches are deduplicated by their
+// rule/tab/timestamp tuple since poll windows overlap deliberately.
+const tabBlockCounts = new Map();
+const seenMatchKeys = [];
+const seenMatchKeySet = new Set();
+let lastMatchScanStart = 0;
+
+function noteMatchedRules() {
+  if (typeof chrome?.declarativeNetRequest?.getMatchedRules !== "function") return;
+  chrome.declarativeNetRequest.getMatchedRules({}).then((result) => {
+    const infos = result?.rulesMatchedInfo || [];
+    for (const info of infos) {
+      if (typeof info.tabId !== "number" || info.tabId < 0) continue;
+      if (lastMatchScanStart && info.timeStamp < lastMatchScanStart - 1000) continue;
+      const key = `${info.timeStamp}:${info.rule?.ruleId || 0}:${info.tabId}:${info.rule?.rulesetId || ""}`;
+      if (seenMatchKeySet.has(key)) continue;
+      seenMatchKeySet.add(key);
+      seenMatchKeys.push(key);
+      tabBlockCounts.set(info.tabId, (tabBlockCounts.get(info.tabId) || 0) + 1);
+    }
+    while (seenMatchKeys.length > 4000) {
+      seenMatchKeySet.delete(seenMatchKeys.shift());
+    }
+    lastMatchScanStart = Date.now();
+    refreshActiveBadge();
+  }).catch(() => {});
+}
+
+function badgeText(count) {
+  if (!count) return "";
+  if (count > 999) return "999+";
+  return String(count);
+}
+
+function refreshActiveBadge() {
+  if (!chrome?.tabs?.query) return;
+  chrome.tabs.query({ active: true, lastFocusedWindow: true }).then((tabs) => {
+    const tab = tabs && tabs[0];
+    if (!tab || typeof tab.id !== "number") return;
+    const count = tabBlockCounts.get(tab.id) || 0;
+    chrome.action.setBadgeText({ tabId: tab.id, text: badgeText(count) }).catch(() => {});
+    if (count) chrome.action.setBadgeBackgroundColor({ tabId: tab.id, color: "#c0392b" }).catch(() => {});
+  }).catch(() => {});
+}
+
+if (typeof chrome?.declarativeNetRequest?.getMatchedRules === "function") {
+  if (chrome?.webNavigation?.onCommitted) {
+    chrome.webNavigation.onCommitted.addListener((details) => {
+      if (details.frameId === 0) {
+        tabBlockCounts.delete(details.tabId);
+        chrome.action.setBadgeText({ tabId: details.tabId, text: "" }).catch(() => {});
+      }
+    });
+  }
+  if (chrome?.tabs?.onActivated) {
+    chrome.tabs.onActivated.addListener((active) => {
+      const count = tabBlockCounts.get(active.tabId) || 0;
+      chrome.action.setBadgeText({ tabId: active.tabId, text: badgeText(count) }).catch(() => {});
+    });
+  }
+  if (chrome?.tabs?.onRemoved) {
+    chrome.tabs.onRemoved.addListener((tabId) => tabBlockCounts.delete(tabId));
+  }
+  setInterval(noteMatchedRules, 2500);
+  noteMatchedRules();
+}
+
 browser.runtime.onMessage.addListener((message, sender) => {
   if (message?.type === "apply-css" && sender.tab && typeof message.css === "string") {
     return insertCss(sender, message.css);
@@ -1044,6 +1113,9 @@ browser.runtime.onMessage.addListener((message, sender) => {
   }
   if (message?.type === "chrome-set-site") {
     return chromeSetSite(normalizeHost(message.host), message.off === true);
+  }
+  if (message?.type === "chrome-get-count") {
+    return Promise.resolve({ ok: true, count: tabBlockCounts.get(message.tabId) || 0 });
   }
   return undefined;
 });

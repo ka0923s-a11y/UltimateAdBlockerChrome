@@ -1789,11 +1789,14 @@ def write_advanced_payloads(config: dict) -> dict:
     for name in lists:
         # Hand-maintained local lists have no upstream URL and therefore are
         # not present in the download cache. The shared advanced compilers
-        # read exclusively from the cache, so materialize those local inputs
-        # without overwriting fresher downloaded copies.
+        # read exclusively from the cache, so materialize those local inputs.
+        # A local-only list must ALWAYS overwrite: the repo file is its only
+        # source of truth, and a stale once-copied cache file otherwise
+        # shadows every later edit (this actually happened).
         target = cache / name
         local = ROOT / "filters" / name
-        if not target.exists() and local.exists():
+        has_upstream = bool(config.get("lists", {}).get(name, {}).get("url"))
+        if local.exists() and (not has_upstream or not target.exists()):
             shutil.copy2(local, target)
 
     advanced = sc.compile_advanced_injections(cache, lists)

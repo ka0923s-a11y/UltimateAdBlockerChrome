@@ -8,6 +8,7 @@ const t = /^ja/i.test(language)
       turnOn: "再びオンにする",
       working: "設定を保存しています…",
       reloaded: "ページを再読み込みしました。",
+      blocked: "このページでブロック: ",
       unsupported: "このページではUltimateBlockerは動作しません。",
       error: "変更できませんでした。",
     }
@@ -19,6 +20,7 @@ const t = /^ja/i.test(language)
         turnOn: "Включить снова",
         working: "Сохранение настройки…",
         reloaded: "Страница перезагружена.",
+        blocked: "Заблокировано здесь: ",
         unsupported: "На этой странице UltimateBlocker не работает.",
         error: "Не удалось изменить настройку.",
       }
@@ -29,6 +31,7 @@ const t = /^ja/i.test(language)
         turnOn: "Turn back on",
         working: "Saving setting…",
         reloaded: "Page reloaded.",
+        blocked: "Blocked on this page: ",
         unsupported: "UltimateBlocker doesn't work on this page.",
         error: "That didn't work.",
       };
@@ -63,6 +66,10 @@ async function main() {
   }
   let off = state.off;
   render(state.site, off);
+  const countInfo = await browser.runtime.sendMessage({ type: "chrome-get-count", tabId: tab.id }).catch(() => null);
+  if (countInfo?.count) {
+    $("count").textContent = t.blocked + countInfo.count;
+  }
   $("toggle").onclick = async () => {
     $("toggle").disabled = true;
     $("note").textContent = t.working;

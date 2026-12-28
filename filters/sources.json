@@ -141,12 +141,12 @@
    "license": "GPL-3.0",
    "homepage": "https://adguard.com/kb/general/ad-filtering/filter-policy/"
   },
-  "hagezi-multi.txt": {
-   "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/multi.txt",
-   "license": "GPL-3.0"
-  },
   "adguard-dns.txt": {
    "url": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt",
+   "license": "GPL-3.0"
+  },
+  "hagezi-pro.txt": {
+   "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt",
    "license": "GPL-3.0"
   }
  },

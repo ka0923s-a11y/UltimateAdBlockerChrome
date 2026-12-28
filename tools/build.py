@@ -98,7 +98,7 @@ SOURCE_PRIORITY = [
     "fanboy-annoyance.txt",
     "easylist-cookie.txt",
     "oisd-small.txt",
-    "hagezi-multi.txt",
+    "hagezi-pro.txt",
     "adguard-dns.txt",
     "adguard-tracking.txt",
 ]

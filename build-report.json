@@ -1,6 +1,6 @@
 {
   "advanced": {
-    "bytes": 7011073,
+    "bytes": 7011375,
     "cookieBlock": 1087,
     "cookieBlockExceptions": 47,
     "csp": 121,
@@ -25,10 +25,10 @@
   },
   "cosmeticEntries": 65511,
   "cosmeticSelectors": 180136,
-  "dnrBytes": 31603610,
+  "dnrBytes": 32414137,
   "dnrFiles": 19,
-  "mergedHostRules": 385538,
-  "networkCandidates": 121247,
+  "mergedHostRules": 421241,
+  "networkCandidates": 121256,
   "networkCandidatesBySource": {
     "adguard-annoyances.txt": 5751,
     "adguard-base.txt": 8990,
@@ -63,9 +63,9 @@
     "uassets-quick-fixes.txt": 49,
     "uassets-resource-abuse.txt": 29,
     "uassets-unbreak.txt": 1532,
-    "ultimateblocker.txt": 100
+    "ultimateblocker.txt": 109
   },
-  "networkSelected": 121247,
+  "networkSelected": 121256,
   "permissionsPolicyRules": {
     "entries": 14,
     "exceptions": 8,
@@ -113,15 +113,15 @@
     "uassets-quick-fixes.txt": 49,
     "uassets-resource-abuse.txt": 29,
     "uassets-unbreak.txt": 1532,
-    "ultimateblocker.txt": 100
+    "ultimateblocker.txt": 109
   },
-  "sha256": "421860a40cc550d39868d4675e9b984ddf114384d3daa6fa4b6ab1b6caa45c51",
+  "sha256": "d9bd88d4619c79cbf1508efcdf00c3561129b811d90b46c8961362ecdbb303c6",
   "skipped": {
     "complex-header-rule": 1,
     "complex-removeparam": 81,
     "conditional-redirect-unknown-resource": 2,
     "cookie-runtime-only": 1146,
-    "duplicate": 434069,
+    "duplicate": 441888,
     "invalid-url-filter": 29,
     "non-ascii": 3,
     "option:app": 1,
@@ -149,6 +149,6 @@
   },
   "trim": {
     "regex-rules": 589,
-    "selected": 121247
+    "selected": 121256
   }
 }

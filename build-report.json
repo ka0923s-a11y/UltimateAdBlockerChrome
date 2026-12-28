@@ -1,21 +1,21 @@
 {
   "advanced": {
-    "bytes": 6996774,
+    "bytes": 7011073,
     "cookieBlock": 1087,
     "cookieBlockExceptions": 47,
     "csp": 121,
     "css": 6000,
-    "earlyScriptlets": 9800,
+    "earlyScriptlets": 9801,
     "headerBlock": 53,
     "inline": 410,
     "methodBlock": 38,
     "navigationBlock": 233,
-    "networkBlock": 6650,
+    "networkBlock": 6655,
     "permissions": 19,
-    "procedural": 7864,
+    "procedural": 7865,
     "removeparam": 2916,
     "replace": 75,
-    "scriptlets": 11838,
+    "scriptlets": 11839,
     "uritransform": 23,
     "urlskip": 235
   },
@@ -23,26 +23,27 @@
     "entries": 4,
     "unsupported-scope": 2
   },
-  "cosmeticEntries": 65505,
-  "cosmeticSelectors": 180120,
-  "dnrBytes": 58806424,
-  "dnrFiles": 50,
-  "mergedHostRules": 320909,
-  "networkCandidates": 487032,
+  "cosmeticEntries": 65511,
+  "cosmeticSelectors": 180136,
+  "dnrBytes": 31603610,
+  "dnrFiles": 19,
+  "mergedHostRules": 385538,
+  "networkCandidates": 121247,
   "networkCandidatesBySource": {
     "adguard-annoyances.txt": 5751,
     "adguard-base.txt": 8990,
+    "adguard-dns.txt": 757,
     "adguard-japanese.txt": 1893,
     "adguard-mobile.txt": 577,
     "adguard-social.txt": 552,
-    "adguard-tracking.txt": 413979,
+    "adguard-tracking.txt": 47424,
     "adguard-url-tracking.txt": 956,
     "advblock.txt": 5770,
     "easylist.txt": 3805,
     "easyprivacy.txt": 9371,
     "fanboy-annoyance.txt": 3146,
     "permissions-policy": 11,
-    "phishing-filter.txt": 23815,
+    "phishing-filter.txt": 23812,
     "privacy-headers": 3,
     "uassets-annoyances-cookies.txt": 58,
     "uassets-annoyances-others.txt": 188,
@@ -62,9 +63,9 @@
     "uassets-quick-fixes.txt": 49,
     "uassets-resource-abuse.txt": 29,
     "uassets-unbreak.txt": 1532,
-    "ultimateblocker.txt": 84
+    "ultimateblocker.txt": 100
   },
-  "networkSelected": 330000,
+  "networkSelected": 121247,
   "permissionsPolicyRules": {
     "entries": 14,
     "exceptions": 8,
@@ -73,7 +74,7 @@
     "scoped-positive": 3
   },
   "privacyHeaderRules": 3,
-  "regexRules": 560,
+  "regexRules": 589,
   "removeparamExceptions": 111,
   "responseheaderRules": {
     "entries": 6
@@ -81,17 +82,18 @@
   "selectedBySource": {
     "adguard-annoyances.txt": 5751,
     "adguard-base.txt": 8990,
+    "adguard-dns.txt": 757,
     "adguard-japanese.txt": 1893,
     "adguard-mobile.txt": 577,
     "adguard-social.txt": 552,
-    "adguard-tracking.txt": 256947,
+    "adguard-tracking.txt": 47424,
     "adguard-url-tracking.txt": 956,
     "advblock.txt": 5770,
     "easylist.txt": 3805,
     "easyprivacy.txt": 9371,
     "fanboy-annoyance.txt": 3146,
     "permissions-policy": 11,
-    "phishing-filter.txt": 23815,
+    "phishing-filter.txt": 23812,
     "privacy-headers": 3,
     "uassets-annoyances-cookies.txt": 58,
     "uassets-annoyances-others.txt": 188,
@@ -111,16 +113,16 @@
     "uassets-quick-fixes.txt": 49,
     "uassets-resource-abuse.txt": 29,
     "uassets-unbreak.txt": 1532,
-    "ultimateblocker.txt": 84
+    "ultimateblocker.txt": 100
   },
-  "sha256": "8ce960dea5693e2e277a9365147a30fba1e32556cd2f4b2ef85449ea021c4250",
+  "sha256": "421860a40cc550d39868d4675e9b984ddf114384d3daa6fa4b6ab1b6caa45c51",
   "skipped": {
     "complex-header-rule": 1,
     "complex-removeparam": 81,
     "conditional-redirect-unknown-resource": 2,
     "cookie-runtime-only": 1146,
-    "duplicate": 193885,
-    "invalid-url-filter": 19,
+    "duplicate": 434069,
+    "invalid-url-filter": 29,
     "non-ascii": 3,
     "option:app": 1,
     "option:cname": 30,
@@ -128,7 +130,7 @@
     "option:ja": 1,
     "option:permissions": 28,
     "option:redirect-rule": 43,
-    "option:replace": 95,
+    "option:replace": 96,
     "option:requestheader": 1,
     "option:stealth": 1892,
     "option:strict1p": 22,
@@ -146,8 +148,7 @@
     "unsupported-to-option": 8
   },
   "trim": {
-    "budget-dropped": 157032,
-    "regex-rules": 560,
-    "selected": 330000
+    "regex-rules": 589,
+    "selected": 121247
   }
 }

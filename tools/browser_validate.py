@@ -215,7 +215,14 @@ def main() -> int:
             time.sleep(1)
             results["enabledRulesets"] = worker.eval("chrome.declarativeNetRequest.getEnabledRulesets().then(x=>x.length)")
             results["availableStaticRuleCount"] = worker.eval("chrome.declarativeNetRequest.getAvailableStaticRuleCount()")
-            results["registeredContentScripts"] = worker.eval("chrome.scripting.getRegisteredContentScripts().then(x=>x.map(y=>y.id))")
+            # Registration is asynchronous service-worker startup work; poll so a
+            # slow worker does not masquerade as a missing-registration failure.
+            for _ in range(20):
+                registered = worker.eval("chrome.scripting.getRegisteredContentScripts().then(x=>x.map(y=>y.id))")
+                if isinstance(registered, list) and len(registered) >= 4:
+                    break
+                time.sleep(0.5)
+            results["registeredContentScripts"] = registered
             results["registrationError"] = worker.eval("globalThis.videoShieldRegistrationError || (typeof videoShieldRegistrationError !== 'undefined' ? videoShieldRegistrationError : '')")
             worker.eval("loadAdvancedData().then(()=>true).catch(()=>false)")
             cookie_rule_count = 0
@@ -231,8 +238,9 @@ def main() -> int:
             results["cookieJarCleanup"] = worker.eval("chrome.cookies.set({url:" + json.dumps(cookie_url) + ",name:'__obref',value:'x',path:'/'}).then(()=>new Promise(r=>setTimeout(r,700))).then(()=>chrome.cookies.get({url:" + json.dumps(cookie_url) + ",name:'__obref'})).then(c=>c===null).catch(e=>String(e))")
             results["allowlistWrite"] = worker.eval("chromeSetSite('localtest.me',true).then(r=>r.off===true).catch(e=>String(e))")
             results["allowlistSessionRules"] = worker.eval("chrome.declarativeNetRequest.getSessionRules().then(x=>x.length)")
-        if results.get("enabledRulesets") != 50:
-            failures.append("50 static rulesets are not enabled")
+        manifest_rulesets = len(json.loads((ROOT / "manifest.json").read_text())["declarative_net_request"]["rule_resources"])
+        if results.get("enabledRulesets") != manifest_rulesets:
+            failures.append("not all manifest static rulesets are enabled")
         if not isinstance(results.get("availableStaticRuleCount"), int):
             failures.append("static DNR quota unavailable")
         if len(results.get("registeredContentScripts") or []) < 4:

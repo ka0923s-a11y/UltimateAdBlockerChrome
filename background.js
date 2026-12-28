@@ -1001,7 +1001,6 @@ async function chromeSetSite(host, off) {
 const tabBlockCounts = new Map();
 const seenMatchKeys = [];
 const seenMatchKeySet = new Set();
-let lastMatchScanStart = 0;
 
 function noteMatchedRules() {
   if (typeof chrome?.declarativeNetRequest?.getMatchedRules !== "function") return;
@@ -1009,7 +1008,9 @@ function noteMatchedRules() {
     const infos = result?.rulesMatchedInfo || [];
     for (const info of infos) {
       if (typeof info.tabId !== "number" || info.tabId < 0) continue;
-      if (lastMatchScanStart && info.timeStamp < lastMatchScanStart - 1000) continue;
+      // No time-based filtering here: matches can arrive at the API a moment
+      // after they happen, so a scan-window cutoff drops real blocks between
+      // polls. The exact key dedupe below is the correct and sufficient guard.
       const key = `${info.timeStamp}:${info.rule?.ruleId || 0}:${info.tabId}:${info.rule?.rulesetId || ""}`;
       if (seenMatchKeySet.has(key)) continue;
       seenMatchKeySet.add(key);
@@ -1019,7 +1020,6 @@ function noteMatchedRules() {
     while (seenMatchKeys.length > 4000) {
       seenMatchKeySet.delete(seenMatchKeys.shift());
     }
-    lastMatchScanStart = Date.now();
     refreshActiveBadge();
   }).catch(() => {});
 }
